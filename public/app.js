@@ -1103,6 +1103,22 @@ const dashboard = createDashboard({
   onTheme(theme) { themePreference = theme; applyTheme(theme); },
   onTab(key) { load().then(()=>{if(key!=='settings') requestRefresh();}); },
 });
+if (window.tdWin32) {
+  // Laisser le temps de rouvrir le volet, et conserver les saisies non enregistrées.
+  let releaseTimer;
+  window.tdVisibility = mode => {
+    clearTimeout(releaseTimer);
+    if (mode!=='hidden') return;
+    releaseTimer=setTimeout(() => {
+      if (dashboard.visible() || pricingDirty) return;
+      if (refreshPromise || $('#check-release').disabled || $('#update').disabled) {
+        window.tdVisibility('hidden');
+        return;
+      }
+      window.__TAURI_INTERNALS__.invoke('desktop',{action:'release',value:null}).catch(console.error);
+    }, 10000);
+  };
+}
 const ready=dashboard.start();
 if (!window.tdStrip) {
   ready.then(checkVersion).then(()=>checkUpdate(true));

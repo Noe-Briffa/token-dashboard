@@ -222,22 +222,33 @@ function cycleHistory(cycles, expanded) {
   </section>`;
 }
 
-function quotaStrip(item, which, valid, note, minimal) {
+export function stripContent(item, which, valid, note) {
   const remaining = item ? `${Math.round(item.remaining)} % restants` : 'Indisponible';
   const f = item?.forecast;
-  const estimate = !valid ? note : item.remaining === 0 ? 'Quota épuisé'
+  const estimate = !valid ? note : !item ? 'Quota indisponible' : item.remaining === 0 ? 'Quota épuisé'
     : !f ? 'Projection en attente' : f.exhaustsAt ? `Épuisement prévisionnel le ${dateTime(f.exhaustsAt)}`
     : `Solde prévu à la recharge · ${Math.round(f.atReset)} %`;
   const stamp = time => new Date(time).toLocaleString('fr-FR',{day:'2-digit',month:'2-digit',hour:'2-digit',minute:'2-digit'}).replace(',', '');
   const recharge = item?.resetsAt ? 'Recharge le '+dateTime(item.resetsAt) : 'Recharge inconnue';
   const short = valid && f?.exhaustsAt && item.remaining > 0 ? 'Fin prévue '+stamp(f.exhaustsAt)
     : valid && f && item.remaining > 0 ? 'Solde prévu '+Math.round(f.atReset)+' %' : estimate;
+  return {
+    title:(which?'7 j':'5 h')+' · '+remaining,
+    pace:valid ? paceLabel(item,true) : '',
+    short, estimate, recharge, reset:item?.resetsAt?'Recharge '+stamp(item.resetsAt):'',
+    remaining:item?.remaining ?? 0,
+    target:valid && item?.pace ? 100-item.pace.elapsed : item?.remaining ?? 0,
+  };
+}
+
+function quotaStrip(item, which, valid, note, minimal) {
+  const {title, pace, short, estimate, recharge, reset}=stripContent(item, which, valid, note);
   return `<div class="strip q-row${minimal?' minimal':''}">
     <button data-view="side" class="strip-info" ${minimal ? 'title="'+estimate+' · '+recharge+'"' : ''}>
-      <b>${logo}${which?'7 j':'5 h'} · ${remaining}</b>
-      <b class="${paceColor(item)}">${valid ? paceLabel(item,true) : ''}</b>
+      <b>${logo}${title}</b>
+      <b class="${paceColor(item)}">${pace}</b>
       ${quotaTrack(item,valid)}
-      <small><span>${short}</span>${item?.resetsAt?'<span>Recharge '+stamp(item.resetsAt)+'</span>':''}</small>
+      <small><span>${short}</span>${reset?'<span>'+reset+'</span>':''}</small>
     </button>${button('hidden','close','Masquer')}</div>`;
 }
 
@@ -421,7 +432,7 @@ export function createDashboard({ onTab, onTheme }) {
         if (!response.ok) throw new Error('Quotas indisponibles');
         limits = await response.json();
         if (limits.status==='connected') {
-          const warnings = window.tdStrip ? [] : quotaWarnings(previous,limits,prefs,alertState);
+          const warnings = window.tdStrip || window.tdWin32 ? [] : quotaWarnings(previous,limits,prefs,alertState);
           if (warnings.length) invoke('alert',warnings.join(' · ')).catch(problem);
           previous=limits;
         }
@@ -477,6 +488,7 @@ export function createDashboard({ onTab, onTheme }) {
 
   function display(next) {
     mode=next;
+    window.tdVisibility?.(mode);
     document.body.dataset.view=next;
     $('#compact').hidden=next==='analysis'||next==='hidden';
     if (!window.tdStrip) $('#tooltip').hidden=true;
@@ -662,6 +674,7 @@ export function createDashboard({ onTab, onTheme }) {
     const resumed = now-lastTick>90000 || now<lastTick;
     lastTick = now;
     const hidden = mode==='hidden' || document.hidden;
+    if (window.tdWin32 && mode==='hidden') return;
     if (mode==='analysis' && tab==='settings' && !hidden) syncScreens().catch(problem);
     if (hidden && (!prefs.monitor || ['auth_expired','not_connected','not_applicable'].includes(limits.status))) return;
     const retry = limits.status==='network' || limits.status==='service';

@@ -469,7 +469,7 @@ async function readBody(req) {
 }
 
 // Les fenêtres Tauri partagent un serveur. Une seule lecture et une seule projection par relevé.
-let pendingLimits, lastSample, projection;
+let pendingLimits, lastSample, projection, monitor;
 async function quotaSnapshot(force) {
   const sample = await (pendingLimits ??= collectCodexLimits(force ? {cacheMs:0} : {})
     .finally(() => { pendingLimits = null; }));
@@ -477,6 +477,7 @@ async function quotaSnapshot(force) {
     projection = forecastLimits(db, sample);
     recordLimitsHistory(db, projection);
     lastSample = sample;
+    monitor?.accept(projection);
   }
   return projection;
 }
@@ -578,4 +579,16 @@ export function stopServer() {
 }
 
 const isDirectRun = process.argv[1] && path.resolve(process.argv[1]) === path.resolve(fileURLToPath(import.meta.url));
+if (isDirectRun && process.env.AI_USAGE_WIN32 === '1') {
+  const { desktopMonitor } = await import('./desktop-monitor.js');
+  const { createInterface } = await import('node:readline');
+  monitor = desktopMonitor(quotaSnapshot, frame => console.log('Quota: '+JSON.stringify(frame)));
+  const input = createInterface({input:process.stdin});
+  input.on('line', line => {
+    try { monitor.configure(JSON.parse(line)); }
+    catch { console.error('Configuration du bandeau invalide'); }
+  });
+  const timer = setInterval(monitor.tick, 30000);
+  input.on('close', () => { clearInterval(timer); stopServer(); });
+}
 if (isDirectRun) startServer({ open: process.argv.includes('--open') }).catch((error) => { console.error(error); process.exitCode = 1; });
