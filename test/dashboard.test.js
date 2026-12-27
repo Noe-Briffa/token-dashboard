@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { openDatabase, importSessions, forecastLimits, recordLimitsHistory } from '../src/collector.js';
-import { availableQuota, quotaBuckets, quotaWarnings, tokenParts, paceLabel, barAnnotation } from '../public/dashboard.js';
+import { availableQuota, quotaBuckets, quotaWarnings, tokenParts, paceLabel, barAnnotation, quotaTrack } from '../public/dashboard.js';
 
 test('active chart periods always keep their prices, including small amounts and unknown rates', () => {
   for (const price of ['0,01 $', '0,00 $', '1 234,56 $*', 'N/D']) {
@@ -24,16 +24,24 @@ test('quota pace compares percentage points and fits all valid observations in t
   const early = forecastLimits(db, sample(6, 99)).primary;
   assert.equal(early.forecast, undefined);
   assert.equal(early.pace.delta, -1);
-  assert.match(paceLabel(early), /retard de 1 point$/);
+  assert.match(paceLabel(early), /1 % du quota de retard/);
   for (const [time, remaining] of [[15,95],[30,95],[45,94]]) recordLimitsHistory(db, sample(time,remaining));
   const item = forecastLimits(db, sample(60,70)).primary;
   assert.deepEqual(item.pace, {used:30, elapsed:20, delta:10});
-  assert.equal(paceLabel(item,true),'10 pts d’avance');
+  assert.equal(paceLabel(item,true),'10 % d’avance');
   assert.equal(item.forecast.samples, 4);
   assert.ok(Math.abs(item.forecast.hourly - 30.4) < 1e-8);
   assert.ok(item.forecast.exhaustsAt);
   assert.equal(forecastLimits(db,sample(300,70)).primary.pace,undefined);
   assert.equal(forecastLimits(db,sample(60,99)).primary.forecast,undefined);
+});
+
+test('quota bars mark excess use in red, reserve in green and leave stale readings neutral', () => {
+  const bar = remaining => quotaTrack({remaining,pace:{elapsed:40,delta:60-remaining}}, true);
+  assert.match(bar(45), /gap-fill over" style="width:15%/);
+  assert.match(bar(75), /gap-fill under" style="width:15%/);
+  assert.match(bar(60), /gap-fill under" style="width:0%/);
+  assert.doesNotMatch(quotaTrack({remaining:30,pace:{elapsed:40}},false), /gap-fill/);
 });
 
 test('three categories include Codex reasoning once and preserve OpenCode output costs', () => {

@@ -1,6 +1,6 @@
 [package]
 name = "ai-usage-monitor-tauri"
-version = "0.2.1"
+version = "0.2.2"
 description = "Token Dashboard Tauri shell"
 authors = ["Noe Briffa"]
 edition = "2021"
@@ -17,3 +17,6 @@ tauri-plugin-global-shortcut = "2"
 tauri-plugin-notification = "2"
 tauri-plugin-single-instance = "2"
 url = "2"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61.2", features = ["Win32_UI_WindowsAndMessaging", "Win32_Foundation", "Win32_UI_Accessibility"] }

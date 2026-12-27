@@ -109,6 +109,7 @@ struct Desktop {
     origin: Mutex<String>,
     anchor: Mutex<Option<(i32, i32)>>,
     ready: AtomicBool,
+    strip_visible: AtomicBool,
 }
 
 fn prefs_path(app: &AppHandle) -> Result<PathBuf, String> {
@@ -141,6 +142,189 @@ fn clamp_axis(value: i32, origin: i32, extent: u32, length: u32) -> i32 {
     value.clamp(origin, origin + extent.saturating_sub(length) as i32)
 }
 
+fn strip_slot(left: i32, buttons: i32, scale: f64, width: i32) -> Option<i32> {
+    let start = left + (168. * scale).ceil() as i32;
+    (start + width + (8. * scale).ceil() as i32 <= buttons).then_some(start)
+}
+
+fn align_strip(window: &WebviewWindow) -> tauri::Result<()> {
+    let Some(monitor) = window.primary_monitor()? else {
+        return Ok(());
+    };
+    let area = monitor.work_area();
+    let scale = monitor.scale_factor();
+    let px = |v: f64| (v * scale).round() as i32;
+    let mut width = px(286.).min(area.size.width as i32);
+    let left = area.position.x;
+    let bottom = area.position.y + area.size.height as i32;
+    let mut pos = (left + px(8.), bottom - px(64.), px(56.));
+    let mut docked = false;
+    #[cfg(windows)]
+    {
+        use std::ptr::null_mut;
+        use windows_sys::{
+            core::w,
+            Win32::{
+                Foundation::RECT,
+                UI::WindowsAndMessaging::{FindWindowExW, FindWindowW, GetWindowRect},
+            },
+        };
+        // Lecture seule des limites de la barre principale. Ne pas modifier Explorer.
+        unsafe {
+            let bar = FindWindowW(w!("Shell_TrayWnd"), null_mut());
+            if !bar.is_null() {
+                let buttons = FindWindowExW(bar, null_mut(), w!("ReBarWindow32"), null_mut());
+                let (mut r, mut b) = (RECT::default(), RECT::default());
+                if !buttons.is_null()
+                    && GetWindowRect(bar, &mut r) != 0
+                    && GetWindowRect(buttons, &mut b) != 0
+                    && r.left == left
+                    && r.top == bottom
+                    && r.bottom - r.top >= px(48.)
+                    && b.left < r.right
+                {
+                    if let Some(x) = strip_slot(left, b.left, scale, px(250.)) {
+                        width = width.min(b.left - x - px(8.));
+                        pos = (x, r.top + (r.bottom - r.top - px(48.)) / 2, px(48.));
+                        docked = true;
+                    }
+                }
+            }
+        }
+    }
+    let size = PhysicalSize::new(width as u32, pos.2 as u32);
+    let point = PhysicalPosition::new(pos.0, pos.1);
+    if window.inner_size()? != size {
+        window.set_size(size)?;
+    }
+    if window.outer_position()? != point {
+        window.set_position(point)?;
+    }
+    let _ = window.eval(format!(
+        "document.documentElement.classList.toggle('docked',{docked})"
+    ));
+    Ok(())
+}
+
+#[cfg(windows)]
+fn watch_strip(window: WebviewWindow) {
+    use windows_sys::{
+        core::w,
+        Win32::{
+            Foundation::{HWND, POINT},
+            UI::{Accessibility::*, WindowsAndMessaging::*},
+        },
+    };
+    // Le rappel hors processus ne lit que l'ordre des fenêtres. Ne jamais activer le bandeau.
+    thread_local! { static STRIP: std::cell::Cell<HWND> = const {std::cell::Cell::new(std::ptr::null_mut())}; }
+    unsafe fn restore(hwnd: HWND) {
+        let mut rect = std::mem::zeroed();
+        if IsWindowVisible(hwnd) == 0 || GetWindowRect(hwnd, &mut rect) == 0 {
+            return;
+        }
+        let hit = WindowFromPoint(POINT {
+            x: (rect.left + rect.right) / 2,
+            y: (rect.top + rect.bottom) / 2,
+        });
+        if !hit.is_null()
+            && GetAncestor(hit, GA_ROOT) == FindWindowW(w!("Shell_TrayWnd"), std::ptr::null())
+        {
+            SetWindowPos(
+                hwnd,
+                HWND_TOPMOST,
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+            );
+        }
+    }
+    unsafe extern "system" fn changed(
+        _: HWINEVENTHOOK,
+        _: u32,
+        _: HWND,
+        _: i32,
+        _: i32,
+        _: u32,
+        _: u32,
+    ) {
+        STRIP.with(|slot| restore(slot.get()));
+    }
+    thread::spawn(move || {
+        let Ok(handle) = window.hwnd() else { return };
+        let hwnd = handle.0;
+        STRIP.with(|slot| slot.set(hwnd));
+        unsafe {
+            let timer = SetTimer(std::ptr::null_mut(), 0, 2000, None);
+            let mut msg = std::mem::zeroed();
+            while IsWindow(hwnd) != 0 {
+                if IsWindowVisible(hwnd) == 0 {
+                    thread::sleep(std::time::Duration::from_millis(150));
+                    continue;
+                }
+                let hooks = [EVENT_SYSTEM_FOREGROUND, EVENT_OBJECT_REORDER].map(|event| {
+                    SetWinEventHook(
+                        event,
+                        event,
+                        std::ptr::null_mut(),
+                        Some(changed),
+                        0,
+                        0,
+                        WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS,
+                    )
+                });
+                while IsWindowVisible(hwnd) != 0
+                    && GetMessageW(&mut msg, std::ptr::null_mut(), 0, 0) > 0
+                {
+                    if msg.message == WM_TIMER {
+                        let _ = align_strip(&window);
+                        restore(hwnd);
+                    } else {
+                        TranslateMessage(&msg);
+                        DispatchMessageW(&msg);
+                    }
+                }
+                for hook in hooks {
+                    if !hook.is_null() {
+                        UnhookWinEvent(hook);
+                    }
+                }
+            }
+            KillTimer(std::ptr::null_mut(), timer);
+        }
+    });
+}
+
+fn set_strip(app: &AppHandle, visible: bool) -> Result<(), String> {
+    let strip = app
+        .get_webview_window("strip")
+        .ok_or("Bandeau indisponible")?;
+    app.state::<Desktop>()
+        .strip_visible
+        .store(visible, Ordering::SeqCst);
+    if visible {
+        align_strip(&strip).map_err(|e| e.to_string())?;
+    }
+    strip
+        .eval(if visible {
+            "window.tdShow?.('strip')"
+        } else {
+            "window.tdShow?.('hidden')"
+        })
+        .map_err(|e| e.to_string())?;
+    if visible { strip.show() } else { strip.hide() }.map_err(|e| e.to_string())
+}
+
+#[test]
+fn strip_keeps_clear_of_start() {
+    assert_eq!(strip_slot(0, 600, 1.25, 358), Some(210));
+    assert_eq!(strip_slot(0, 550, 1.25, 358), None);
+    assert_eq!(strip_slot(0, 571, 1.25, 313), Some(210));
+    assert_eq!(strip_slot(0, 528, 1.25, 313), None);
+    assert_eq!(strip_slot(0, 0, 1., 286), None);
+}
+
 fn place(window: &WebviewWindow, mode: &str) -> tauri::Result<()> {
     let state = window.state::<Desktop>();
     let pinned = state
@@ -164,7 +348,6 @@ fn place(window: &WebviewWindow, mode: &str) -> tauri::Result<()> {
     let (w, h) = match mode {
         "side" => (320., 494.),
         "mini" => (248., 88.),
-        "strip" => (316., 54.),
         "analysis" => (880., 556.),
         _ => (332., 278.),
     };
@@ -189,6 +372,8 @@ fn place(window: &WebviewWindow, mode: &str) -> tauri::Result<()> {
     window.set_decorations(full)?;
     window.set_skip_taskbar(!full)?;
     window.set_always_on_top(!full)?;
+    #[cfg(windows)]
+    window.set_shadow(true)?;
     let (left, top) = if full {
         (
             x + (aw as i32 - width) / 2,
@@ -196,8 +381,6 @@ fn place(window: &WebviewWindow, mode: &str) -> tauri::Result<()> {
         )
     } else if mode == "mini" {
         pinned.unwrap_or((x + aw as i32 - width - pad, y + pad))
-    } else if mode == "strip" {
-        (x + pad, y + ah as i32 - height - pad)
     } else {
         let near = anchor
             .map(|p| p.0 - width / 2)
@@ -236,6 +419,10 @@ fn show_mode(app: &AppHandle, mode: &str) -> Result<(), String> {
     let Some(window) = app.get_webview_window("main") else {
         return start_server(app);
     };
+    if mode == "strip" {
+        set_strip(app, true)?;
+        return show_mode(app, "hidden");
+    }
     remember_widget(&window);
     let previous = std::mem::replace(&mut *state.mode.lock().unwrap(), mode.into());
     let result = (|| -> tauri::Result<()> {
@@ -264,7 +451,40 @@ fn open_window(app: &AppHandle, url: &str) -> Result<(), String> {
     }
     let origin = parsed.origin();
     *app.state::<Desktop>().origin.lock().unwrap() = origin.ascii_serialization();
-    let window = WebviewWindowBuilder::new(app, "main", WebviewUrl::External(parsed))
+    let strip_origin = origin.clone();
+    let strip_builder =
+        WebviewWindowBuilder::new(app, "strip", WebviewUrl::External(parsed.clone()));
+    #[cfg(windows)]
+    let strip_builder = strip_builder.transparent(true);
+    let strip = strip_builder
+        .title("Token Dashboard · Bandeau")
+        .visible(false)
+        .focused(false)
+        .decorations(false)
+        .resizable(false)
+        .shadow(false)
+        .always_on_top(true)
+        .skip_taskbar(true)
+        .inner_size(286., 48.)
+        .on_navigation(move |next| next.origin() == strip_origin && next.path() == "/")
+        .initialization_script("window.tdNative=true;window.tdStrip=true;")
+        .build()
+        .map_err(|e| e.to_string())?;
+    let owner = app.clone();
+    strip.on_window_event(move |event| {
+        if let WindowEvent::CloseRequested { api, .. } = event {
+            if !owner.state::<QuitState>().0.load(Ordering::SeqCst) {
+                api.prevent_close();
+                let _ = set_strip(&owner, false);
+            }
+        }
+    });
+    #[cfg(windows)]
+    watch_strip(strip);
+    let builder = WebviewWindowBuilder::new(app, "main", WebviewUrl::External(parsed));
+    #[cfg(windows)]
+    let builder = builder.transparent(true);
+    let window = builder
         .title("Token Dashboard")
         .visible(false)
         .inner_size(332., 278.)
@@ -343,7 +563,7 @@ fn change_preference(app: &AppHandle, key: &str, v: Value) -> Result<(), String>
 async fn desktop(window: WebviewWindow, action: String, value: Value) -> Result<Value, String> {
     let app = window.app_handle();
     let state = app.state::<Desktop>();
-    if window.label() != "main"
+    if !matches!(window.label(), "main" | "strip")
         || window
             .url()
             .map_err(|e| e.to_string())?
@@ -354,6 +574,23 @@ async fn desktop(window: WebviewWindow, action: String, value: Value) -> Result<
         return Err("Origine non autorisée".into());
     }
     let text = value.as_str().unwrap_or("");
+    if window.label() == "strip" {
+        match (action.as_str(), text) {
+            ("ready", _) => {
+                let mode = if state.strip_visible.load(Ordering::SeqCst) {
+                    "strip"
+                } else {
+                    "hidden"
+                };
+                return Ok(json!({"prefs":state.prefs.lock().unwrap().clone(),"mode":mode}));
+            }
+            ("show", "hidden") => set_strip(app, false)?,
+            ("show", "side") => show_mode(app, "side")?,
+            ("tooltip", _) | ("alert", _) => {}
+            _ => return Err("Commande du bandeau inconnue".into()),
+        }
+        return Ok(Value::Null);
+    }
     match action.as_str() {
         "ready" => {
             let mode = state.mode.lock().unwrap().clone();
@@ -363,17 +600,27 @@ async fn desktop(window: WebviewWindow, action: String, value: Value) -> Result<
             *state.mode.lock().unwrap() = String::new();
             show_mode(app, &mode)?;
             return Ok(
-                json!({"prefs":prefs, "autostart":app.autolaunch().is_enabled().unwrap_or(false),"mode":mode}),
+                json!({"prefs":prefs, "autostart":app.autolaunch().is_enabled().unwrap_or(false),"mode":if mode=="strip" {"hidden"}else{&mode}}),
             );
         }
         "show" => show_mode(app, text)?,
         "drag" => window.start_dragging().map_err(|e| e.to_string())?,
         "save" => remember_widget(&window),
-        "preference" => change_preference(
-            app,
-            value["key"].as_str().unwrap_or(""),
-            value["value"].clone(),
-        )?,
+        "preference" => {
+            change_preference(
+                app,
+                value["key"].as_str().unwrap_or(""),
+                value["value"].clone(),
+            )?;
+            if let Some(strip) = app.get_webview_window("strip") {
+                let prefs = state.prefs.lock().unwrap().clone();
+                let _ = strip.eval(format!(
+                    "window.tdStyle?.({},{})",
+                    json!(prefs.theme),
+                    json!(prefs.accent)
+                ));
+            }
+        }
         "tooltip" => {
             if let Some(icon) = app.tray_by_id("main") {
                 icon.set_tooltip(Some(text.chars().take(120).collect::<String>()))
@@ -528,10 +775,10 @@ fn main() {
             };
             *state.prefs.lock().unwrap() = prefs;
             let menu = MenuBuilder::new(app)
+                .text("strip", "Afficher dans la barre des tâches")
                 .text("flyout", "Afficher les quotas")
                 .text("side", "Panneau latéral")
                 .text("mini", "Épingler le mini-widget")
-                .text("strip", "Afficher le bandeau en bas à gauche")
                 .text("analysis", "Ouvrir l’analyse")
                 .separator()
                 .text("quit", "Quitter")

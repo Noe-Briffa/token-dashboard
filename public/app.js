@@ -534,23 +534,21 @@ function renderPricing(rows) {
 const quotaDate = new Intl.DateTimeFormat('fr-FR', { timeZone: 'Europe/Paris', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
 function forecastLabel(window) {
   const f = window.forecast;
+  if (!window.remaining) return '<div class="pace at-risk"><strong>Quota épuisé</strong></div>';
+  if (!f) return '<div class="pace">En attente de relevés suffisants</div>';
+  const weekly = window.seconds > 86400;
+  const rate = n => (n * (weekly ? 24 : 1)).toLocaleString('fr-FR', {maximumFractionDigits:1}) + (weekly?' % / jour':' % / h');
+  const sample = f.recent ? `${f.samples} relevés sur ` + (weekly ? `${Math.round(f.hours)} h` : `${Math.round(f.hours * 60)} min`) : 'Depuis la dernière recharge';
+  const label = f.exhaustsAt ? 'Épuisement prévisionnel' : 'Solde prévu à la recharge';
+  const value = f.exhaustsAt ? quotaDate.format(new Date(f.exhaustsAt)) : `${Math.round(f.atReset)} %`;
   const pace = window.pace;
-  const pct = n => n.toLocaleString('fr-FR', {maximumFractionDigits: 1}) + ' %';
-  const balance = pace ? `<span class="pace-detail ${pace.delta>0?'fast':''}">${paceLabel(window)} · ${pct(pace.used)} utilisés pour ${pct(pace.elapsed)} du cycle écoulé</span>` : '';
-  let prediction = 'Projection en attente de données suffisantes.';
-  let detail = '';
-  if (window.remaining === 0) prediction = 'Quota épuisé';
-  else if (f) {
-    const weekly = window.seconds > 86400;
-    const rate = n => (n * (weekly ? 24 : 1)).toLocaleString('fr-FR', { maximumFractionDigits: 1 });
-    const unit = weekly ? 'pts/jour' : 'pts/h';
-    const sample = f.recent ? `${f.samples} relevés sur ` + (weekly ? `${Math.round(f.hours)} h` : `${Math.round(f.hours * 60)} min`) : 'depuis la remise à zéro';
-    prediction = !f.hourly ? 'Aucune baisse mesurée' : f.exhaustsAt
-      ? 'Épuisement estimé le ' + quotaDate.format(new Date(f.exhaustsAt))
-      : `Environ ${Math.round(f.atReset)} % restants à la remise à zéro`;
-    detail = `<span>Rythme ${sample} · ${rate(f.hourly)} ${unit} · Pour tenir jusqu’au renouvellement, viser au plus ${rate(f.sustainableHourly)} ${unit}.</span>`;
-  }
-  return `<div class="pace${f?.exhaustsAt ? ' at-risk' : ''}"><strong>${prediction}</strong>${balance}${detail}</div>`;
+  const comparison = pace ? `${Math.round(pace.used)} % utilisés · ${Math.round(pace.elapsed)} % du cycle écoulé` : '';
+  return `<div class="pace${f.exhaustsAt?' at-risk':''}">
+    <div><span>${label}</span><strong>${value}</strong></div>
+    <div><span>Rythme actuel</span><strong>${rate(f.hourly)}</strong></div>
+    <div><span>Maximum pour tenir</span><strong>${rate(f.sustainableHourly)}</strong></div>
+    <small>${sample}${comparison?' · '+comparison:''}</small>
+  </div>`;
 }
 function renderSplit(s) {
   const parts = tokenParts(s);

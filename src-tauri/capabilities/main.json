@@ -1,7 +1,7 @@
 {
   "identifier": "dashboard",
   "description": "Seule la fenêtre du serveur local lancé par Tauri dispose des commandes du tableau de bord.",
-  "windows": ["main"],
+  "windows": ["main", "strip"],
   "local": false,
   "remote": { "urls": ["http://127.0.0.1:*"] },
   "permissions": ["allow-desktop"]

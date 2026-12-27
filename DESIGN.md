@@ -9,7 +9,7 @@ En mode compact, montrer d’abord le quota restant et l’échéance. Dans l’
 | Volet | 332 × 278 | Quotas et réinitialisations |
 | Panneau latéral | 320 × 494 | Jauges et série historique sélectionnée |
 | Mini-widget | 248 × 88 | Soldes et en-tête déplaçable |
-| Bandeau | 316 × 54 | Solde, écart et projection en bas à gauche |
+| Bandeau | 286 × 48 | Solde, jauge, projection et recharge dans la barre des tâches ou au-dessus (286 × 56) |
 | Analyse | 880 × 556 | Quotas, Activité, Conversations et Réglages |
 
 Pour les fenêtres compactes, tenir compte de la zone de travail disponible et du facteur d’échelle du moniteur. Masquer le volet et le panneau au clic extérieur ou avec Échap. Le mini-widget et le bandeau restent au premier plan jusqu’à une action explicite. La fermeture masque la fenêtre dans la zone de notification.

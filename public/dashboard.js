@@ -31,7 +31,7 @@ export function quotaWarnings(previous, current, prefs) {
     const threshold = [5,10,20].find(n => before.remaining > n && after.remaining <= n);
     if (prefs.alerts && threshold) warnings.push(`${name} · ${Math.round(after.remaining)} % restants`);
     else if (prefs.predict && after.forecast?.exhaustsAt && !before.forecast?.exhaustsAt && after.remaining > 0) {
-      warnings.push(`${name} · Épuisement estimé le ${dateTime(after.forecast.exhaustsAt)}`);
+      warnings.push(`${name} · Épuisement prévisionnel le ${dateTime(after.forecast.exhaustsAt)}`);
     }
   }
   return warnings;
@@ -41,6 +41,7 @@ const $ = selector => document.querySelector(selector);
 const dateTime = t => new Date(t).toLocaleString('fr-FR', { day:'numeric', month:'short', hour:'2-digit', minute:'2-digit' });
 const clock = t => new Date(t).toLocaleTimeString('fr-FR', { hour:'2-digit', minute:'2-digit' });
 const icon = {
+  strip:'M3 5h18v14H3zM3 14h18M7 16.5h4',
   pin:'M15 3l6 6-2 2-1.6-.4-4.1 4.1-.6 3.9-7.3-7.3 3.9-.6 4.1-4.1L13 5zM9 15l-6 6',
   unpin:'M3 3l18 18M9 15l-6 6M13 6l2-3 6 6-3 2-1 1m-6-3-2 2-4 1 7 7 1-4',
   open:'M9 5H5a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-5M10 14 21 3m-8 0h8v8',
@@ -60,10 +61,7 @@ function resetInfo(item, index) {
   if (!item?.resetsAt) return 'Échéance inconnue';
   const minutes = Math.ceil((Date.parse(item.resetsAt) - Date.now()) / 60000);
   if (minutes <= 0) return 'En attente du renouvellement';
-  if (!index && minutes <= 360) {
-    return 'Réinitialisation dans ' + (minutes < 60 ? minutes + ' min' : Math.floor(minutes/60) + ' h ' + String(minutes%60).padStart(2,'0'));
-  }
-  return 'Réinitialisation le ' + dateTime(item.resetsAt);
+  return 'Recharge le ' + dateTime(item.resetsAt);
 }
 // La largeur de la colonne peut changer, le montant reste affiché pour chaque période active.
 export function barAnnotation(isTokens, tokenTotal, apiValue) {
@@ -88,34 +86,51 @@ export function paceLabel(item, compact = false) {
   const delta = Math.round(item.pace.delta * 10) / 10;
   if (!delta) return 'Dans le rythme';
   const amount = Math.abs(delta).toLocaleString('fr-FR', {maximumFractionDigits: 1});
-  if (compact) return `${amount} pt${Math.abs(delta)>1?'s':''} ${delta > 0 ? 'd’avance' : 'de retard'}`;
-  return `Consommation ${delta > 0 ? 'en avance' : 'en retard'} de ${amount} point${Math.abs(delta)>1?'s':''}`;
+  const direction = delta > 0 ? 'd’avance' : 'de retard';
+  return compact ? `${amount} % ${direction}` : `${amount} % du quota ${direction} sur le rythme régulier`;
+}
+
+const paceColor = item => item?.pace?.delta > 0 ? 'fast' : item?.pace?.delta < 0 ? 'slow' : '';
+
+export function quotaTrack(item, valid) {
+  const available = Number.isFinite(item?.remaining);
+  const remaining = available ? Math.max(0, Math.min(100,item.remaining)) : 0;
+  const pace = valid && available && item.pace;
+  const target = pace ? Math.max(0, Math.min(100,100-pace.elapsed)) : remaining;
+  const base = Math.min(remaining,target);
+  const label = pace ? `Solde réel ${Math.round(remaining)} % · solde au rythme régulier ${Math.round(target)} % · ${paceLabel(item)}` : '';
+  return `<span class="track" title="${label}">
+    <i style="width:${base}%"></i>${pace ? `<i class="gap-fill ${remaining < target?'over':'under'}" style="width:${Math.abs(remaining-target)}%"></i><i class="marker" style="left:${remaining}%"></i>`:''}
+  </span>`;
 }
 
 function quotaStrip(item, which, valid, note) {
-  const name = which ? '7 j' : '5 h';
-  const remaining = item ? `${Math.round(item.remaining)} %` : 'N/D';
+  const remaining = item ? `${Math.round(item.remaining)} % restants` : 'Indisponible';
   const f = item?.forecast;
-  const estimate = !valid ? note : item?.remaining === 0 ? 'Quota épuisé'
-    : !f ? 'Projection en attente' : f.exhaustsAt ? `Épuisement le ${dateTime(f.exhaustsAt)}`
-    : `À la remise à zéro · ${Math.round(f.atReset)} %`;
-  const pace = valid ? paceLabel(item, true) : '';
+  const estimate = !valid ? note : item.remaining === 0 ? 'Quota épuisé'
+    : !f ? 'Projection en attente' : f.exhaustsAt ? `Épuisement prévisionnel le ${dateTime(f.exhaustsAt)}`
+    : `Solde prévu à la recharge · ${Math.round(f.atReset)} %`;
+  const stamp = time => new Date(time).toLocaleString('fr-FR',{day:'2-digit',month:'2-digit',hour:'2-digit',minute:'2-digit'}).replace(',', '');
+  const recharge = item?.resetsAt ? 'Recharge le '+dateTime(item.resetsAt) : 'Recharge inconnue';
+  const short = valid && f?.exhaustsAt && item.remaining > 0 ? 'Fin prévue '+stamp(f.exhaustsAt)
+    : valid && f && item.remaining > 0 ? 'Solde prévu '+Math.round(f.atReset)+' %' : estimate;
   return `<div class="strip q-row">
-    <button data-view="side" class="strip-info" title="Afficher le panneau latéral">
-      <b>${logo}${name} · ${remaining} restants</b>
-      <b class="${item?.pace?.delta>0?'fast':''}">${pace}</b>
-      <small>${estimate}</small>
+    <button data-view="side" class="strip-info" title="${estimate} · ${recharge}">
+      <b>${logo}${which?'7 j':'5 h'} · ${remaining}</b>
+      <b class="${paceColor(item)}">${valid ? paceLabel(item,true) : ''}</b>
+      ${quotaTrack(item,valid)}
+      <small><span>${short}</span>${item?.resetsAt?'<span>Recharge '+stamp(item.resetsAt)+'</span>':''}</small>
     </button>${button('hidden','close','Masquer')}</div>`;
 }
 
-function meter(item, i, mini, showPace) {
+function meter(item, i, mini, valid) {
   const available = Number.isFinite(item?.remaining);
   const remaining = available ? Math.round(item.remaining) : 0;
   const tag = mini ? 'button' : 'div';
   const name = (mini ? ['5 h','7 j'] : ['5 heures','7 jours'])[i];
   return `<${tag} class="meter ${available && remaining <= 20 ? 'low' : ''}" ${mini ? 'data-detail="'+i+'"' : ''}>
-    <span class="q-row"><b>${name}</b>${showPace && item?.pace ? '<small class="'+(item.pace.delta>0?'fast':'')+'">'+paceLabel(item,true)+'</small>' : ''}<strong>${available ? remaining+' %'+(mini?'':' restants') : 'N/D'}</strong></span>
-    <span class="track"><i style="width:${remaining}%"></i></span>
+    <span class="q-row"><b>${name}</b>${valid && !mini && item?.pace ? '<small class="'+paceColor(item)+'">'+paceLabel(item,true)+'</small>' : ''}<strong>${available ? remaining+' %'+(mini?'':' restants') : 'N/D'}</strong></span>
+    ${quotaTrack(item,valid)}
     ${mini ? '' : '<small>' + (available ? resetInfo(item,i) : 'Quota indisponible') + '</small>'}</${tag}>`;
 }
 function selector(which, compact) {
@@ -161,13 +176,14 @@ export function createDashboard({ forecastLabel, onTab, onTheme }) {
     const valid = limits.status==='connected', note = valid?'':messages[limits.status]||'Service indisponible';
     const time = limits.fetchedAt ? (Date.now()-Date.parse(limits.fetchedAt)>86400000 ? dateTime(limits.fetchedAt):clock(limits.fetchedAt)) : '';
     const single = active.filter(Boolean).length === 1;
-    const gauges = active.map((item, i) => item || !single ? meter(item,i,mini,valid && !mini && !single) : '').join('');
+    const gauges = active.map((item, i) => item || !single ? meter(item,i,mini,valid) : '').join('');
     const chooseWindow = compact => single
       ? '<small class="q-window">' + (which ? 'Quota 7 jours' : 'Quota 5 heures') + '</small>'
       : selector(which,compact);
     const projection = single && !mini && valid && selected
-      ? '<div class="q-preview"><div class="q-row"><b>Projection</b><b class="'+(selected.pace?.delta>0?'fast':'')+'">'+paceLabel(selected,true)+'</b></div>' + forecastLabel(selected) + '</div>' : '';
+      ? '<div class="q-preview"><b>Projection</b>' + forecastLabel(selected) + '</div>' : '';
     const close = native ? button('hidden','close','Masquer') : '';
+    const strip = native ? button('strip','strip','Afficher dans la barre des tâches') : '';
     const focus = target.contains(document.activeElement) ? document.activeElement : null;
     const oldIndex = Array.from(target.querySelectorAll('.plot button')).indexOf(focus);
     if (mode==='strip') {
@@ -178,17 +194,18 @@ export function createDashboard({ forecastLabel, onTab, onTheme }) {
     } else if (!full) {
       const pin = native ? button('mini','pin','Épingler le mini-widget') : '';
       const historyPanel = side ? `<section class="mini-history"><div class="q-row"><b>Quota restant</b>${chooseWindow(true)}</div>${chart(history,limits,which,which?7:1,true,historyError)}</section>`:'';
-      target.innerHTML = `<div class="q-row caption"><b>${logo}Codex</b><div class="tools">${pin}${side?button('flyout','back','Revenir au volet'):button('side','side','Afficher le panneau latéral')}${button('analysis','open','Ouvrir l’analyse')}${close}</div></div>
+      target.innerHTML = `<div class="q-row caption"><b>${logo}Codex</b><div class="tools">${strip}${pin}${side?button('flyout','back','Revenir au volet'):button('side','side','Afficher le panneau latéral')}${button('analysis','open','Ouvrir l’analyse')}${close}</div></div>
         <div class="meters">${active.some(Boolean)?gauges+projection:'<p class="q-empty">'+note+'</p>'}</div>
         ${historyPanel}<div class="q-row q-foot"><button data-view="history">Voir l’historique ↗</button><small title="${note}">${time?(valid?'À ':'Hors ligne · ')+time:''}</small>${button('refresh','refresh','Actualiser les quotas')}</div>`;
     } else {
-      target.innerHTML = `<div class="q-row quota-head"><div><h2>Quota restant</h2><p>Codex · ${days===1?'Dernières 24 heures':days+' derniers jours'}</p></div>${chooseWindow(false)}</div>
+      target.innerHTML = `<div class="q-row quota-head"><div><h2>Quota restant</h2><p>Codex · ${days===1?'Dernières 24 heures':days+' derniers jours'}</p></div><div class="tools">${chooseWindow(false)}${strip}</div></div>
         <div class="q-row current-quota"><div><strong class="${selected?.remaining<=20?'low':''}">${selected?Math.round(selected.remaining)+' %':'N/D'}</strong>
         <p>${selected?resetInfo(selected,which):valid?'Fenêtre indisponible':''}</p></div>
         <select id="q-period" aria-label="Période de l’historique">${[1,7,30].map(d=>'<option value="'+d+'" '+(days===d?'selected':'')+'>'+(d===1?'24 heures':d+' jours')+'</option>').join('')}</select></div>
+        ${valid&&selected?'<div class="q-row balance-row"><b>'+paceLabel(selected,true)+'</b></div>'+quotaTrack(selected,true):''}
         ${note?'<p class="quota-note">'+note+'</p>':''}
         ${chart(history,limits,which,days,false,historyError)}
-        <div class="q-summary"><small>${time?'Dernier relevé à '+time:'Aucun relevé récent'}</small>${valid&&selected?forecastLabel(selected):''}</div>`;
+        <div class="q-summary">${valid&&selected?forecastLabel(selected):''}<small>${time?'Dernier relevé à '+time:'Aucun relevé récent'}</small></div>`;
     }
     if (full && limits.plan) {
       const caption = target.querySelector('.quota-head p');
@@ -219,13 +236,17 @@ export function createDashboard({ forecastLabel, onTab, onTheme }) {
       const nextWindow = availableQuota(limits, which);
       if (nextWindow !== which) { which = nextWindow; days = which ? 7 : 1; }
       lastCheck=Date.now();
+        if (window.tdStrip) {
+          renderLimits();
+          return {ok:limits.status==='connected',limits};
+        }
       const label = [limits.primary,limits.secondary]
         .map((item,i) => item ? `${i?'7 j':'5 h'} · ${Math.round(item.remaining)} % restants` : '')
         .filter(Boolean).join(' | ');
       const selected = limits[which ? 'secondary' : 'primary'];
       const f = selected?.forecast;
       const trend = !f || limits.status!=='connected' ? '' : ' · '+paceLabel(selected,true)
-        + (f.exhaustsAt?' · Épuisement le '+dateTime(f.exhaustsAt):' · Solde prévu '+Math.round(f.atReset)+' %');
+        + (f.exhaustsAt?' · Épuisement prévisionnel le '+dateTime(f.exhaustsAt):' · Solde prévu '+Math.round(f.atReset)+' %');
       const time = limits.fetchedAt ? ' · '+dateTime(limits.fetchedAt) : '';
       invoke('tooltip',`Codex · ${label}${trend}${time}${limits.status==='connected'?'':' · Indisponible'}`).catch(problem);
       renderLimits();
@@ -344,10 +365,20 @@ export function createDashboard({ forecastLabel, onTab, onTheme }) {
   async function start(){
     if(native){
       try {
+        let requestedMode;
+        if(window.tdStrip) window.tdShow = next => { requestedMode=next; };
         const state=await invoke('ready');
         prefs={...state.prefs,autostart:state.autostart};
         onTheme(prefs.theme);
         applyAccent(prefs.accent);
+        if(window.tdStrip){
+          window.tdStyle=(theme,accent)=>{onTheme(theme);applyAccent(accent);};
+          window.tdShow=display;
+          prefs.monitor=false;
+          display(requestedMode ?? state.mode);
+          started=true;
+          return;
+        }
         $('#windows-prefs').hidden=false;
         for(const el of document.querySelectorAll('#windows-prefs input,#windows-prefs select,#theme,#accent')){
           const key=el.id,field=el.type==='checkbox'?'checked':'value';
