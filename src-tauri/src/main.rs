@@ -83,6 +83,7 @@ struct Preferences {
     monitor: bool,
     alerts: bool,
     predict: bool,
+    anomalies: bool,
     automatic: bool,
     minimal: bool,
     screens: String,
@@ -98,6 +99,7 @@ impl Default for Preferences {
             monitor: false,
             alerts: false,
             predict: false,
+            anomalies: false,
             automatic: false,
             minimal: false,
             screens: "all".into(),
@@ -710,6 +712,7 @@ fn change_preference(app: &AppHandle, key: &str, v: Value) -> Result<(), String>
         "monitor" => prefs.monitor = flag()?,
         "alerts" => prefs.alerts = flag()?,
         "predict" => prefs.predict = flag()?,
+        "anomalies" => prefs.anomalies = flag()?,
         "autostart" => {
             let auto = app.autolaunch();
             if flag()? {
@@ -860,7 +863,7 @@ async fn desktop(window: WebviewWindow, action: String, value: Value) -> Result<
         }
         "alert" => {
             let prefs = state.prefs.lock().unwrap().clone();
-            if prefs.alerts || prefs.predict {
+            if prefs.alerts || prefs.predict || prefs.anomalies {
                 app.notification()
                     .builder()
                     .title("Token Dashboard · Codex")

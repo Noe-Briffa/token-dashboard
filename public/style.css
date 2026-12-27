@@ -645,6 +645,10 @@ html:not(.native) body[data-view="strip"] #compact { max-width:286px; max-height
 .cycles { border-top:1px solid var(--line); padding:18px 0; margin-top:12px; }
 .cycle { display:grid; grid-template-columns:1fr 1fr 68px 1.3fr; align-items:center; gap:10px; padding:8px 0; font-size:13px; }
 .cycle meter { width:100%; }
+.cycles summary { cursor:pointer; padding:8px 0; color:var(--accent); font-size:13px; }
+.review .q-row { flex-wrap:wrap; gap:6px; margin-bottom:6px; }
+.review .q-row b { color:var(--accent); font-size:14px; }
+.review p,.day-hero small+p { margin:6px 0; font-size:13px; }
 #monthly-cost { width:115px; }
 #compact .strip.minimal .strip-info b:nth-child(2),#compact .strip.minimal .strip-info small { display:none; }
 .strip.minimal .strip-info { width:100%; }

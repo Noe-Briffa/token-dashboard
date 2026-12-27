@@ -1,3 +1,4 @@
+import { historyStart } from './quota-quality.js';
 import { quotaPlan } from './quota-plan.js';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -70,6 +71,9 @@ export function openDatabase(file) {
   const historyCols = new Set(db.prepare('PRAGMA table_info(limits_history)').all().map((c) => c.name));
   for (const column of ['primary_reset', 'secondary_reset']) {
     if (!historyCols.has(column)) db.exec(`ALTER TABLE limits_history ADD COLUMN ${column} TEXT`);
+  }
+  for (const column of ['predicted_24h','raw_spend_24h']) {
+    if (!historyCols.has(column)) db.exec(`ALTER TABLE limits_history ADD COLUMN ${column} REAL`);
   }
   const pricingCols = new Set(db.prepare('PRAGMA table_info(model_pricing)').all().map((c) => c.name));
   if (!pricingCols.has('cache_writes_usd_per_million')) db.exec('ALTER TABLE model_pricing ADD COLUMN cache_writes_usd_per_million REAL');
@@ -730,9 +734,12 @@ export function recordLimitsHistory(db, limits, now = Date.parse(limits?.fetched
   const primaryReset = limits.primary?.resetsAt ?? null, secondaryReset = limits.secondary?.resetsAt ?? null;
   if (last && (now <= Date.parse(last.taken_at) || (now - Date.parse(last.taken_at) < 15 * 60000
     && last.plan === (limits.plan ?? null) && last.primary_reset === primaryReset && last.secondary_reset === secondaryReset))) return 0;
-  db.prepare('INSERT INTO limits_history (taken_at, plan, primary_remaining, secondary_remaining, primary_reset, secondary_reset) VALUES (?, ?, ?, ?, ?, ?)')
-    .run(new Date(now).toISOString(), limits.plan ?? null, limits.primary?.remaining ?? null, limits.secondary?.remaining ?? null, primaryReset, secondaryReset);
-  db.prepare("DELETE FROM limits_history WHERE julianday(taken_at) < julianday(?) - 30").run(new Date(now).toISOString());
+  const weekly = limits.secondary?.plan;
+  db.prepare(`INSERT INTO limits_history (taken_at, plan, primary_remaining, secondary_remaining,
+    primary_reset, secondary_reset, predicted_24h, raw_spend_24h) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`)
+    .run(new Date(now).toISOString(), limits.plan ?? null, limits.primary?.remaining ?? null,
+      limits.secondary?.remaining ?? null, primaryReset, secondaryReset, weekly?.predicted24 ?? null, weekly?.raw24 ?? null);
+  db.prepare('DELETE FROM limits_history WHERE taken_at < ?').run(historyStart(now));
   return 1;
 }
 
@@ -797,9 +804,11 @@ export function forecastLimits(db, limits) {
   }
   const week = result.secondary;
   if (week?.pace && week.seconds <= 8 * 86400) {
-    const rows = db.prepare(`SELECT taken_at t, secondary_reset AS reset, secondary_remaining remaining
-      FROM limits_history WHERE plan IS ? AND taken_at < ? AND secondary_reset IS NOT NULL
-      AND secondary_remaining IS NOT NULL ORDER BY taken_at`).all(limits.plan ?? null, limits.fetchedAt);
+    const rows = db.prepare(`SELECT taken_at t, secondary_reset AS reset, secondary_remaining remaining,
+      predicted_24h predicted, raw_spend_24h raw
+      FROM limits_history WHERE plan IS ? AND taken_at >= ? AND taken_at < ? AND secondary_reset IS NOT NULL
+      AND secondary_remaining IS NOT NULL ORDER BY taken_at`).all(limits.plan ?? null,
+        new Date(now-42*86400000).toISOString(), limits.fetchedAt);
     const { forecast, ...plan } = quotaPlan(rows, week, now);
     week.plan = plan;
     if (forecast) week.forecast = forecast;

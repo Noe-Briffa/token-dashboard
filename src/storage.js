@@ -54,8 +54,13 @@ export function mergeLegacyData(target, legacyFile, migrationKeyOverride = migra
         }
       }
       if (hasTable(source, 'limits_history')) {
-        const insertHistory = target.prepare('INSERT OR IGNORE INTO limits_history (taken_at, plan, primary_remaining, secondary_remaining) VALUES (?, ?, ?, ?)');
-        for (const row of source.prepare('SELECT taken_at, plan, primary_remaining, secondary_remaining FROM limits_history').all()) insertHistory.run(row.taken_at, row.plan, row.primary_remaining, row.secondary_remaining);
+        const columns = tableColumns(source,'limits_history');
+        const fields = ['taken_at','plan','primary_remaining','secondary_remaining','primary_reset','secondary_reset',
+          'predicted_24h','raw_spend_24h'].filter(field=>columns.has(field));
+        const insertHistory = target.prepare(`INSERT OR IGNORE INTO limits_history (${fields.join(',')}) VALUES (${fields.map(()=>'?').join(',')})`);
+        for (const row of source.prepare(`SELECT ${fields.join(',')} FROM limits_history`).iterate()) {
+          insertHistory.run(...fields.map(field=>row[field]));
+        }
       }
       if (hasTable(source, 'app_settings')) {
         const currentSetting = target.prepare('SELECT value FROM app_settings WHERE key=?');

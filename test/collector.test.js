@@ -22,11 +22,28 @@ test('migrates existing sessions to codex platform without losing data', () => {
   db.close(); fs.rmSync(directory, { recursive: true, force: true });
 });
 
+test('upgrading a quota database keeps old resets without making up predictions', t=>{
+  const directory=temp(), file=path.join(directory,'usage.sqlite');
+  const old=new DatabaseSync(file);
+  old.exec(`CREATE TABLE limits_history(taken_at TEXT PRIMARY KEY, plan TEXT, primary_remaining REAL,
+    secondary_remaining REAL, primary_reset TEXT, secondary_reset TEXT);
+    INSERT INTO limits_history VALUES ('2026-12-01T10:00:00.000Z','plus',85,75,NULL,'2026-12-04T20:00:00.000Z')`);
+  old.close();
+  const db=openDatabase(file);
+  t.after(()=>{db.close();fs.rmSync(directory,{recursive:true,force:true});});
+  const row=db.prepare('SELECT * FROM limits_history').get();
+  assert.equal(row.secondary_remaining,75);
+  assert.equal(row.secondary_reset,'2026-12-04T20:00:00.000Z');
+  assert.equal(row.predicted_24h,null);
+  assert.equal(row.raw_spend_24h,null);
+});
+
 test('merges legacy pricing and limits history without overwriting newer values', () => {
   const directory = temp(), legacyFile = path.join(directory, 'legacy.sqlite'), targetFile = path.join(directory, 'target.sqlite');
   const legacy = openDatabase(legacyFile);
   legacy.prepare("INSERT INTO model_pricing (platform, model, input_usd_per_million, cached_input_usd_per_million, output_usd_per_million, reasoning_usd_per_million, cache_writes_usd_per_million, provider, pricing_unit, per_minute_usd, color, updated_at) VALUES ('codex', 'legacy-model', 1, 2, 3, 4, 5, 'openai', 'per_1M_tokens', 6, '#123456', '2026-09-20T12:00:00.000Z')").run();
   legacy.prepare("INSERT INTO limits_history (taken_at, plan, primary_remaining, secondary_remaining) VALUES ('2026-09-20T12:00:00.000Z', 'plus', 80, 70)").run();
+  legacy.exec("UPDATE limits_history SET secondary_reset='2026-09-24T12:00:00.000Z', predicted_24h=62, raw_spend_24h=8");
   legacy.prepare("INSERT INTO app_settings (key, value) VALUES ('legacy_setting', 'enabled')").run();
   legacy.prepare("UPDATE app_settings SET value='false' WHERE key='openai_subscription'").run();
   importSessions(legacy, [{ platform: 'codex', agent: 'Codex CLI', id: 'legacy-session', sourcePath: 'legacy-session.jsonl', total: 123 }]);
@@ -36,6 +53,8 @@ test('merges legacy pricing and limits history without overwriting newer values'
   const pricing = target.prepare("SELECT input_usd_per_million, output_usd_per_million, cache_writes_usd_per_million, per_minute_usd, color FROM model_pricing WHERE platform='codex' AND model='legacy-model'").get();
   assert.deepEqual({ ...pricing }, { input_usd_per_million: 1, output_usd_per_million: 3, cache_writes_usd_per_million: 5, per_minute_usd: 6, color: '#123456' });
   assert.equal(target.prepare("SELECT COUNT(*) n FROM limits_history WHERE taken_at='2026-09-20T12:00:00.000Z'").get().n, 1);
+  assert.deepEqual({...target.prepare('SELECT secondary_reset, predicted_24h, raw_spend_24h FROM limits_history').get()},
+    {secondary_reset:'2026-09-24T12:00:00.000Z',predicted_24h:62,raw_spend_24h:8});
   assert.equal(target.prepare("SELECT value FROM app_settings WHERE key='legacy_setting'").get().value, 'enabled');
   assert.equal(target.prepare("SELECT value FROM app_settings WHERE key='openai_subscription'").get().value, 'false');
   assert.equal(target.prepare("SELECT total_tokens FROM sessions WHERE id='legacy-session'").get().total_tokens, 123);
@@ -412,7 +431,7 @@ test('normalizes Codex rate limits to remaining percent with reset time', async 
   fs.rmSync(directory, { recursive: true, force: true });
 });
 
-test('records limits history throttled with 30-day purge', () => {
+test('records limits history throttled with a rolling year of retention', () => {
   const directory = temp(), db = openDatabase(path.join(directory, 'usage.sqlite'));
   const good = { status: 'connected', plan: 'plus', primary: { remaining: 80 }, secondary: { remaining: 60 } };
   const now = Date.now();
@@ -422,7 +441,7 @@ test('records limits history throttled with 30-day purge', () => {
   assert.equal(recordLimitsHistory(db, good, now - 16 * 60000), 1);
   db.prepare("INSERT INTO limits_history (taken_at, plan, primary_remaining, secondary_remaining) VALUES (datetime('now', '-31 days'), 'plus', 50, 50)").run();
   assert.equal(recordLimitsHistory(db, good, now), 1);
-  assert.equal(db.prepare("SELECT COUNT(*) n FROM limits_history WHERE taken_at < datetime('now', '-30 days')").get().n, 0);
+  assert.equal(db.prepare("SELECT COUNT(*) n FROM limits_history WHERE taken_at < datetime('now', '-30 days')").get().n, 1);
   db.close(); fs.rmSync(directory, { recursive: true, force: true });
 });
 

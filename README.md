@@ -46,7 +46,7 @@ Un clic gauche sur les trois barres bleues près de l’heure ouvre le volet des
 - **Panneau latéral**. Le bouton de panneau ajoute un graphique. Sélectionne « 5 h » ou « 7 j » pour changer de série.
 - **Mini-widget**. La punaise garde les jauges disponibles au premier plan. Déplace la fenêtre par son en-tête. Clique sur une jauge pour en voir le détail.
 - **Bandeau sur chaque écran**. Choisis « Afficher dans la barre des tâches » pour voir le quota, la projection et la recharge sur chaque barre des tâches Windows. Le bandeau se place entre la météo et Démarrer si la place suffit, sinon au-dessus. Il reste visible quand tu agrandis une fenêtre et se masque uniquement sur l’écran où le plein écran recouvre la barre des tâches. Clique dessus pour ouvrir le panneau latéral. La croix masque tous les bandeaux.
-- **Analyse**. « Voir l’historique » ouvre les quotas sur 24 heures, 7 jours ou 30 jours. Les barres hachurées indiquent des périodes sans mesure. Les onglets Activité, Conversations et Réglages donnent accès aux données et aux préférences.
+- **Analyse**. « Voir l’historique » ouvre les quotas sur 24 heures, 7, 30, 90 ou 180 jours, ou 12 mois. Les barres hachurées indiquent des périodes sans mesure. Les onglets Activité, Conversations et Réglages donnent accès aux données et aux préférences.
 
 Dans Réglages, tu peux choisir le thème, la couleur (bleu, orange ou violet), le format au lancement, le démarrage discret avec Windows et un raccourci global. Les notifications de seuil et de risque d’épuisement sont facultatives. Pour recevoir les alertes quand la fenêtre est masquée, active aussi le suivi en arrière-plan.
 
@@ -98,16 +98,16 @@ Si un tag existe déjà sans release, ouvre **Actions**, puis **Publication Wind
 
 La vue **Aujourd’hui** réunit le budget de quota d’ici minuit, la projection, la recharge et l’activité de toutes les sources. Clique sur le bandeau pour consulter l’historique dans le panneau latéral. Dans Réglages, choisis un écran ou tous les écrans, le format minimaliste et, si souhaité, le prix mensuel en dollars pour comparer les coûts dans Activité. Dans Conversations, trie par coût API pour retrouver les échanges les plus coûteux.
 
-Consulte [l’audit et les règles de calcul](docs/audit-0.3.0.md) pour les seuils de confiance et les limites des estimations.
+Consulte [l’audit initial](docs/audit-0.3.0.md) et [les règles de prévision de la version 0.4.0](docs/releases/v0.4.0.md) pour les seuils de confiance et les limites des estimations.
 
 - La période principale couvre aujourd’hui, 7, 14, 30, 90, 180 ou 365 jours, ou un intervalle personnalisé. Les jours sont calculés dans le fuseau `Europe/Paris`.
 - « Conversations et sous-agents » donne accès à toutes les conversations de la période. Recherche un titre, un projet, un identifiant ou un surnom. Déplie la ligne pour comparer les appels, les modèles, les tokens, leur part et le coût API estimé de chaque agent. Le total inclut déjà les sous-agents. La recherche locale conserve le total de la conversation, alors que les filtres généraux recalculent les totaux.
 - Les classements permettent de filtrer par modèle, projet ou agent. Dans Activité, la mesure « Hors cache » retire les lectures en cache du graphique et du classement. Les coûts API restent calculés sur la consommation complète. La valeur initiale du seuil est zéro. Les éléments sous le seuil restent inclus dans « Autres ».
 - La carte d’activité propose une semaine ou un mois civil. Le mois cumule les mêmes jours de la semaine dans la grille horaire. Le tableau des agents permet de comparer le temps actif et les appels sur sept jours. Le temps actif est une estimation fondée sur les intervalles entre relevés. Seuls les appels explicites aux skills OpenCode sont disponibles.
-- Les limites Codex affichent les fenêtres disponibles. Les quotas sont conservés en cache pendant cinq minutes après un succès. Le bouton « Actualiser » force une nouvelle demande. L’historique conserve trente jours.
+- Les limites Codex affichent les fenêtres disponibles. Le cache expire après cinq minutes au maximum ou à la recharge. Le bouton « Actualiser » force une nouvelle demande. Les relevés restent sur la machine pendant douze mois glissants. Les anciennes périodes déjà supprimées restent vides.
 - Le graphique conserve les prix au-dessus de toutes les colonnes actives. Fais-le défiler horizontalement pour lire les périodes plus anciennes. Les pastilles des infobulles reprennent les couleurs de la légende.
 - Un écart de 10 % du quota d’avance signifie que tu as déjà consommé 40 % du quota alors que 30 % du cycle se sont écoulés, par exemple. Le segment rouge mesure la consommation excédentaire, le vert la réserve supplémentaire.
-- La projection utilise la baisse du quota sur la fenêtre en cours. Elle compare le rythme mesuré au rythme permettant de tenir jusqu’au renouvellement. Selon le résultat, elle indique une heure d’épuisement probable ou le pourcentage qui resterait au renouvellement. Les prévisions dépendent de la poursuite du même rythme.
+- La projection compare le rythme mesuré au rythme permettant de tenir jusqu’au renouvellement. Pour les sept jours, elle tient compte des horaires observés et des écarts passés. La vue Quotas compare le solde prévu la veille au solde observé. Les alertes de pic sont facultatives. Pour les recevoir fenêtre masquée, active aussi le suivi en arrière-plan.
 - Quand le panneau des conversations est ouvert, le serveur lit les titres et les surnoms disponibles dans la base locale Codex en lecture seule. Les libellés restent hors de la base du dashboard. En leur absence, l’identifiant permet de retrouver la conversation.
 
 ## Calcul des coûts

@@ -1,3 +1,4 @@
+import { historyStart } from './quota-quality.js';
 import http from 'node:http';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -473,8 +474,8 @@ async function quotaSnapshot(force) {
   const sample = await (pendingLimits ??= collectCodexLimits(force ? {cacheMs:0} : {})
     .finally(() => { pendingLimits = null; }));
   if (sample !== lastSample) {
-    recordLimitsHistory(db, sample);
     projection = forecastLimits(db, sample);
+    recordLimitsHistory(db, projection);
     lastSample = sample;
   }
   return projection;
@@ -505,9 +506,20 @@ const server = http.createServer(async (req, res) => {
       return sendJson(res, await quotaSnapshot(url.searchParams.get('force') === '1'));
     }
     if (url.pathname === '/api/limits/history') {
-      const days = Math.min(30, Math.max(1, Number(url.searchParams.get('days')) || 7));
-      const points = db.prepare("SELECT taken_at t, primary_remaining p, secondary_remaining s FROM limits_history WHERE julianday(taken_at) >= julianday('now', ?) ORDER BY taken_at").all(`-${days} days`);
-      return sendJson(res, { points });
+      const days = Math.min(365, Math.max(1, Number(url.searchParams.get('days')) || 7));
+      const now = Date.now(), year = historyStart(now);
+      const start = days===365 ? year : new Date(now-days*86400000).toISOString();
+      const plan = lastSample?.plan ?? db.prepare('SELECT plan FROM limits_history ORDER BY taken_at DESC LIMIT 1').get()?.plan ?? null;
+      // Sur les longues périodes, renvoyer le dernier relevé réel de chaque tranche de six heures.
+      const group = days>30 ? "GROUP BY CAST(unixepoch(taken_at)/21600 AS INTEGER)" : '';
+      const points = db.prepare(`SELECT ${days>30?'MAX(taken_at)':'taken_at'} t, primary_remaining p, secondary_remaining s
+        FROM limits_history WHERE taken_at>=? AND plan IS ? ${group} ORDER BY t`).all(start,plan);
+      // SQLite associe les colonnes libres à la ligne du seul MAX, ici unique par horodatage.
+      const cycles = db.prepare(`SELECT secondary_reset AS end, MAX(taken_at) AS last, secondary_remaining remaining
+        FROM limits_history WHERE taken_at>=? AND plan IS ? AND secondary_reset<=? AND taken_at<secondary_reset
+        AND secondary_remaining IS NOT NULL GROUP BY secondary_reset ORDER BY secondary_reset DESC`)
+        .all(year,plan,new Date(now).toISOString());
+      return sendJson(res, { points, cycles });
     }
     if (url.pathname === '/api/version') return sendJson(res, { stamp: Math.max(...['index.html', 'app.js', 'dashboard.js', 'style.css'].map((f) => fs.statSync(path.join(publicDir, f)).mtimeMs)), commit: localCommit, activityVersion: ACTIVITY_VERSION });
     if (req.method === 'POST' && url.pathname === '/api/update') {

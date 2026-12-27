@@ -11,7 +11,8 @@ const now = Date.parse('2026-12-27T11:00:00Z');
 test('Paris noon, remaining allowance is weighted until local midnight and bounded by recharge', () => {
   const item = {remaining:60, resetsAt:iso(now+36*hour)};
   const result = quotaPlan([{t:now-hour, remaining:65,reset:item.resetsAt}],item,now);
-  assert.equal(result.budget,20);
+  assert.equal(result.daily,65*13/37);
+  assert.equal(result.budget,result.daily-5);
   assert.equal(result.usedToday,5);
   assert.equal(result.learned,false);
   assert.equal(quotaPlan([],{...item,resetsAt:iso(now+hour)},now).budget,60);
