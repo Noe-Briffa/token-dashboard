@@ -147,10 +147,67 @@ fn strip_slot(left: i32, buttons: i32, scale: f64, width: i32) -> Option<i32> {
     (start + width + (8. * scale).ceil() as i32 <= buttons).then_some(start)
 }
 
-fn align_strip(window: &WebviewWindow) -> tauri::Result<()> {
-    let Some(monitor) = window.primary_monitor()? else {
-        return Ok(());
-    };
+fn is_strip(label: &str) -> bool {
+    label == "strip"
+        || label
+            .strip_prefix("strip-")
+            .is_some_and(|id| id.parse::<usize>().is_ok())
+}
+
+#[cfg(windows)]
+fn taskbar_at(left: i32, top: i32, bottom: i32) -> windows_sys::Win32::Foundation::HWND {
+    use std::ptr::null_mut;
+    use windows_sys::{core::w, Win32::UI::WindowsAndMessaging::*};
+    unsafe {
+        for class in [w!("Shell_TrayWnd"), w!("Shell_SecondaryTrayWnd")] {
+            let mut bar = null_mut();
+            loop {
+                bar = FindWindowExW(null_mut(), bar, class, null_mut());
+                if bar.is_null() {
+                    break;
+                }
+                let mut r = std::mem::zeroed();
+                if GetWindowRect(bar, &mut r) != 0
+                    && r.left == left
+                    && r.top >= top
+                    && r.top < bottom
+                {
+                    return bar;
+                }
+            }
+        }
+        null_mut()
+    }
+}
+
+#[cfg(windows)]
+fn bar_exposed(bar: windows_sys::Win32::Foundation::HWND, bottom: i32) -> bool {
+    use windows_sys::Win32::{Foundation::POINT, UI::WindowsAndMessaging::*};
+    unsafe {
+        let mut r = std::mem::zeroed();
+        if bar.is_null()
+            || IsWindowVisible(bar) == 0
+            || GetWindowRect(bar, &mut r) == 0
+            || r.bottom > bottom + 1
+        {
+            return false;
+        }
+        // Plusieurs points hors du bandeau évitent de le masquer pour un simple menu.
+        [1, 50, 98].iter().any(|pct| {
+            let hit = WindowFromPoint(POINT {
+                x: r.left + (r.right - r.left) * pct / 100,
+                y: (r.top + r.bottom) / 2,
+            });
+            GetAncestor(hit, GA_ROOT) == bar
+        })
+    }
+}
+
+fn align_strip(
+    window: &WebviewWindow,
+    monitor: &tauri::Monitor,
+    primary: &tauri::Monitor,
+) -> tauri::Result<bool> {
     let area = monitor.work_area();
     let scale = monitor.scale_factor();
     let px = |v: f64| (v * scale).round() as i32;
@@ -169,55 +226,65 @@ fn align_strip(window: &WebviewWindow) -> tauri::Result<()> {
                 UI::WindowsAndMessaging::{FindWindowExW, FindWindowW, GetWindowRect},
             },
         };
-        // Lecture seule des limites de la barre principale. Ne pas modifier Explorer.
         unsafe {
-            let bar = FindWindowW(w!("Shell_TrayWnd"), null_mut());
-            if !bar.is_null() {
-                let buttons = FindWindowExW(bar, null_mut(), w!("ReBarWindow32"), null_mut());
-                let (mut r, mut b) = (RECT::default(), RECT::default());
-                if !buttons.is_null()
-                    && GetWindowRect(bar, &mut r) != 0
-                    && GetWindowRect(buttons, &mut b) != 0
-                    && r.left == left
-                    && r.top == bottom
-                    && r.bottom - r.top >= px(48.)
-                    && b.left < r.right
-                {
-                    if let Some(x) = strip_slot(left, b.left, scale, px(250.)) {
-                        width = width.min(b.left - x - px(8.));
-                        pos = (x, r.top + (r.bottom - r.top - px(48.)) / 2, px(48.));
-                        docked = true;
-                    }
+            let screen_bottom = monitor.position().y + monitor.size().height as i32;
+            let bar = taskbar_at(monitor.position().x, monitor.position().y, screen_bottom);
+            if !bar_exposed(bar, screen_bottom) {
+                return Ok(false);
+            }
+            let main = FindWindowW(w!("Shell_TrayWnd"), null_mut());
+            let buttons = FindWindowExW(main, null_mut(), w!("ReBarWindow32"), null_mut());
+            let (mut r, mut b) = (RECT::default(), RECT::default());
+            if !main.is_null()
+                && !buttons.is_null()
+                && GetWindowRect(bar, &mut r) != 0
+                && GetWindowRect(buttons, &mut b) != 0
+                && r.left == left
+                && (r.top == bottom || r.bottom == bottom)
+                && r.bottom - r.top >= px(48.)
+            {
+                // La barre secondaire expose toute sa largeur. Réserver au moins la
+                // même place aux icônes centrées que sur l'écran principal.
+                let limit = if bar == main {
+                    b.left
+                } else {
+                    let margin = (b.left - primary.position().x) as f64 / primary.scale_factor();
+                    let half = primary.size().width as f64 / primary.scale_factor() / 2.;
+                    left + px(margin).min((r.right - r.left) / 2 - px(half - margin))
+                };
+                if let Some(x) = strip_slot(left, limit, scale, px(250.)) {
+                    width = width.min(limit - x - px(8.));
+                    pos = (x, r.top + (r.bottom - r.top - px(48.)) / 2, px(48.));
+                    docked = true;
                 }
             }
         }
     }
     let size = PhysicalSize::new(width as u32, pos.2 as u32);
     let point = PhysicalPosition::new(pos.0, pos.1);
+    let changed = window.inner_size()? != size || window.outer_position()? != point;
     if window.inner_size()? != size {
         window.set_size(size)?;
     }
     if window.outer_position()? != point {
         window.set_position(point)?;
     }
-    let _ = window.eval(format!(
-        "document.documentElement.classList.toggle('docked',{docked})"
-    ));
-    Ok(())
+    if !window.is_visible()? || changed {
+        let _ = window.eval(format!(
+            "document.documentElement.classList.toggle('docked',{docked})"
+        ));
+    }
+    Ok(true)
 }
 
 #[cfg(windows)]
-fn watch_strip(window: WebviewWindow) {
-    use windows_sys::{
-        core::w,
-        Win32::{
-            Foundation::{HWND, POINT},
-            UI::{Accessibility::*, WindowsAndMessaging::*},
-        },
+fn watch_strip(window: WebviewWindow, url: url::Url) {
+    use windows_sys::Win32::{
+        Foundation::{HWND, POINT},
+        UI::{Accessibility::*, WindowsAndMessaging::*},
     };
-    // Le rappel hors processus ne lit que l'ordre des fenêtres. Ne jamais activer le bandeau.
-    thread_local! { static STRIP: std::cell::Cell<HWND> = const {std::cell::Cell::new(std::ptr::null_mut())}; }
-    unsafe fn restore(hwnd: HWND) {
+    thread_local! { static STRIPS: std::cell::RefCell<Vec<(HWND,HWND)>> = const {std::cell::RefCell::new(Vec::new())}; }
+    unsafe fn restore(hwnd: HWND, bar: HWND) {
         let mut rect = std::mem::zeroed();
         if IsWindowVisible(hwnd) == 0 || GetWindowRect(hwnd, &mut rect) == 0 {
             return;
@@ -226,9 +293,7 @@ fn watch_strip(window: WebviewWindow) {
             x: (rect.left + rect.right) / 2,
             y: (rect.top + rect.bottom) / 2,
         });
-        if !hit.is_null()
-            && GetAncestor(hit, GA_ROOT) == FindWindowW(w!("Shell_TrayWnd"), std::ptr::null())
-        {
+        if !hit.is_null() && GetAncestor(hit, GA_ROOT) == bar {
             SetWindowPos(
                 hwnd,
                 HWND_TOPMOST,
@@ -249,17 +314,21 @@ fn watch_strip(window: WebviewWindow) {
         _: u32,
         _: u32,
     ) {
-        STRIP.with(|slot| restore(slot.get()));
+        STRIPS.with(|slots| {
+            for &(hwnd, bar) in slots.borrow().iter() {
+                restore(hwnd, bar);
+            }
+        });
     }
     thread::spawn(move || {
-        let Ok(handle) = window.hwnd() else { return };
-        let hwnd = handle.0;
-        STRIP.with(|slot| slot.set(hwnd));
+        let app = window.app_handle().clone();
+        let mut strips = vec![window];
+        let Ok(handle) = strips[0].hwnd() else { return };
         unsafe {
-            let timer = SetTimer(std::ptr::null_mut(), 0, 2000, None);
+            let timer = SetTimer(std::ptr::null_mut(), 0, 250, None);
             let mut msg = std::mem::zeroed();
-            while IsWindow(hwnd) != 0 {
-                if IsWindowVisible(hwnd) == 0 {
+            while IsWindow(handle.0) != 0 {
+                if !app.state::<Desktop>().strip_visible.load(Ordering::SeqCst) {
                     thread::sleep(std::time::Duration::from_millis(150));
                     continue;
                 }
@@ -274,17 +343,57 @@ fn watch_strip(window: WebviewWindow) {
                         WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS,
                     )
                 });
-                while IsWindowVisible(hwnd) != 0
+                while app.state::<Desktop>().strip_visible.load(Ordering::SeqCst)
                     && GetMessageW(&mut msg, std::ptr::null_mut(), 0, 0) > 0
                 {
-                    if msg.message == WM_TIMER {
-                        let _ = align_strip(&window);
-                        restore(hwnd);
-                    } else {
+                    if msg.message != WM_TIMER {
                         TranslateMessage(&msg);
                         DispatchMessageW(&msg);
+                        continue;
                     }
+                    let (Ok(Some(primary)), Ok(mut monitors)) =
+                        (app.primary_monitor(), app.available_monitors())
+                    else {
+                        continue;
+                    };
+                    monitors.sort_by_key(|m| {
+                        (
+                            m.position() != primary.position(),
+                            m.position().x,
+                            m.position().y,
+                        )
+                    });
+                    while strips.len() < monitors.len() {
+                        let Ok(extra) = build_strip(&app, &url, &format!("strip-{}", strips.len()))
+                        else {
+                            break;
+                        };
+                        strips.push(extra);
+                    }
+                    let mut slots = Vec::new();
+                    for (i, strip) in strips.iter().enumerate() {
+                        let Ok(h) = strip.hwnd() else { continue };
+                        let visible = monitors
+                            .get(i)
+                            .is_some_and(|m| align_strip(strip, m, &primary).unwrap_or(false))
+                            && app.state::<Desktop>().strip_visible.load(Ordering::SeqCst);
+                        if visible != (IsWindowVisible(h.0) != 0) {
+                            ShowWindowAsync(h.0, if visible { SW_SHOWNOACTIVATE } else { SW_HIDE });
+                        }
+                        if visible {
+                            let m = &monitors[i];
+                            let bar = taskbar_at(
+                                m.position().x,
+                                m.position().y,
+                                m.position().y + m.size().height as i32,
+                            );
+                            slots.push((h.0, bar));
+                            restore(h.0, bar);
+                        }
+                    }
+                    STRIPS.with(|s| s.replace(slots));
                 }
+                STRIPS.with(|s| s.borrow_mut().clear());
                 for hook in hooks {
                     if !hook.is_null() {
                         UnhookWinEvent(hook);
@@ -297,23 +406,33 @@ fn watch_strip(window: WebviewWindow) {
 }
 
 fn set_strip(app: &AppHandle, visible: bool) -> Result<(), String> {
-    let strip = app
-        .get_webview_window("strip")
-        .ok_or("Bandeau indisponible")?;
     app.state::<Desktop>()
         .strip_visible
         .store(visible, Ordering::SeqCst);
-    if visible {
-        align_strip(&strip).map_err(|e| e.to_string())?;
+    for strip in app
+        .webview_windows()
+        .into_values()
+        .filter(|w| is_strip(w.label()))
+    {
+        strip
+            .eval(if visible {
+                "window.tdShow?.('strip')"
+            } else {
+                "window.tdShow?.('hidden')"
+            })
+            .map_err(|e| e.to_string())?;
+        if !visible {
+            strip.hide().map_err(|e| e.to_string())?;
+        }
+        #[cfg(not(windows))]
+        if visible {
+            if let Some(m) = strip.primary_monitor().map_err(|e| e.to_string())? {
+                align_strip(&strip, &m, &m).map_err(|e| e.to_string())?;
+            }
+            strip.show().map_err(|e| e.to_string())?;
+        }
     }
-    strip
-        .eval(if visible {
-            "window.tdShow?.('strip')"
-        } else {
-            "window.tdShow?.('hidden')"
-        })
-        .map_err(|e| e.to_string())?;
-    if visible { strip.show() } else { strip.hide() }.map_err(|e| e.to_string())
+    Ok(())
 }
 
 #[test]
@@ -444,16 +563,9 @@ fn show_mode(app: &AppHandle, mode: &str) -> Result<(), String> {
     result.map_err(|e| e.to_string())
 }
 
-fn open_window(app: &AppHandle, url: &str) -> Result<(), String> {
-    let parsed = url.parse::<url::Url>().map_err(|e| e.to_string())?;
-    if parsed.scheme() != "http" || parsed.host_str() != Some("127.0.0.1") {
-        return Err("Serveur local attendu".into());
-    }
-    let origin = parsed.origin();
-    *app.state::<Desktop>().origin.lock().unwrap() = origin.ascii_serialization();
-    let strip_origin = origin.clone();
-    let strip_builder =
-        WebviewWindowBuilder::new(app, "strip", WebviewUrl::External(parsed.clone()));
+fn build_strip(app: &AppHandle, parsed: &url::Url, label: &str) -> Result<WebviewWindow, String> {
+    let strip_origin = parsed.origin();
+    let strip_builder = WebviewWindowBuilder::new(app, label, WebviewUrl::External(parsed.clone()));
     #[cfg(windows)]
     let strip_builder = strip_builder.transparent(true);
     let strip = strip_builder
@@ -479,8 +591,19 @@ fn open_window(app: &AppHandle, url: &str) -> Result<(), String> {
             }
         }
     });
+    Ok(strip)
+}
+
+fn open_window(app: &AppHandle, url: &str) -> Result<(), String> {
+    let parsed = url.parse::<url::Url>().map_err(|e| e.to_string())?;
+    if parsed.scheme() != "http" || parsed.host_str() != Some("127.0.0.1") {
+        return Err("Serveur local attendu".into());
+    }
+    let origin = parsed.origin();
+    *app.state::<Desktop>().origin.lock().unwrap() = origin.ascii_serialization();
+    let strip = build_strip(app, &parsed, "strip")?;
     #[cfg(windows)]
-    watch_strip(strip);
+    watch_strip(strip, parsed.clone());
     let builder = WebviewWindowBuilder::new(app, "main", WebviewUrl::External(parsed));
     #[cfg(windows)]
     let builder = builder.transparent(true);
@@ -563,7 +686,7 @@ fn change_preference(app: &AppHandle, key: &str, v: Value) -> Result<(), String>
 async fn desktop(window: WebviewWindow, action: String, value: Value) -> Result<Value, String> {
     let app = window.app_handle();
     let state = app.state::<Desktop>();
-    if !matches!(window.label(), "main" | "strip")
+    if (window.label() != "main" && !is_strip(window.label()))
         || window
             .url()
             .map_err(|e| e.to_string())?
@@ -574,7 +697,7 @@ async fn desktop(window: WebviewWindow, action: String, value: Value) -> Result<
         return Err("Origine non autorisée".into());
     }
     let text = value.as_str().unwrap_or("");
-    if window.label() == "strip" {
+    if is_strip(window.label()) {
         match (action.as_str(), text) {
             ("ready", _) => {
                 let mode = if state.strip_visible.load(Ordering::SeqCst) {
@@ -612,7 +735,11 @@ async fn desktop(window: WebviewWindow, action: String, value: Value) -> Result<
                 value["key"].as_str().unwrap_or(""),
                 value["value"].clone(),
             )?;
-            if let Some(strip) = app.get_webview_window("strip") {
+            for strip in app
+                .webview_windows()
+                .into_values()
+                .filter(|w| is_strip(w.label()))
+            {
                 let prefs = state.prefs.lock().unwrap().clone();
                 let _ = strip.eval(format!(
                     "window.tdStyle?.({},{})",
