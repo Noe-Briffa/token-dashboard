@@ -324,9 +324,58 @@ fn gauge_clamps_quota_and_preserves_pace_direction() {
     assert_eq!(gauge(-1., 101., 200), (0, 200));
 }
 
+use windows::Win32::{
+    System::Com::{CoCreateInstance, CoInitializeEx, CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED},
+    UI::Accessibility::{
+        CUIAutomation, IUIAutomation, IUIAutomationElement, TreeScope_Descendants,
+        UIA_AutomationIdPropertyId,
+    },
+};
+
+// Le ReBarWindow32 peut commencer après Démarrer. Interroger le bouton XAML
+// de chaque barre et ne refaire la recherche que si Explorer le recrée.
+#[derive(Default)]
+struct StartButtons {
+    client: Option<IUIAutomation>,
+    buttons: std::collections::HashMap<HWND, IUIAutomationElement>,
+}
+
+impl StartButtons {
+    fn left(&mut self, bar: HWND, area: RECT) -> Option<i32> {
+        unsafe {
+            if self.client.is_none() {
+                self.client = CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER).ok();
+            }
+            let client = self.client.as_ref()?;
+            if !self.buttons.contains_key(&bar) {
+                let root = client
+                    .ElementFromHandle(windows::Win32::Foundation::HWND(bar))
+                    .ok()?;
+                let condition = client
+                    .CreatePropertyCondition(UIA_AutomationIdPropertyId, &"StartButton".into())
+                    .ok()?;
+                let button = root.FindFirst(TreeScope_Descendants, &condition).ok()?;
+                self.buttons.insert(bar, button);
+            }
+            if let Ok(r) = self.buttons[&bar].CurrentBoundingRectangle() {
+                if r.left >= area.left
+                    && r.right <= area.right
+                    && r.left < r.right
+                    && r.top < area.bottom
+                    && r.bottom > area.top
+                {
+                    return Some(r.left);
+                }
+            }
+            self.buttons.remove(&bar);
+            None
+        }
+    }
+}
+
 fn bounds(
     monitor: &tauri::Monitor,
-    primary: &tauri::Monitor,
+    starts: &mut StartButtons,
     minimal: bool,
 ) -> Option<(i32, i32, i32, i32)> {
     let area = monitor.work_area();
@@ -339,40 +388,19 @@ fn bounds(
     let mut pos = (left + px(8.), bottom - px(64.), px(56.));
 
     {
-        use std::ptr::null_mut;
-        use windows_sys::{
-            core::w,
-            Win32::{
-                Foundation::RECT,
-                UI::WindowsAndMessaging::{FindWindowExW, FindWindowW, GetWindowRect},
-            },
-        };
         unsafe {
             let screen_bottom = monitor.position().y + monitor.size().height as i32;
             let bar = taskbar_at(monitor.position().x, monitor.position().y, screen_bottom);
             if !bar_exposed(bar, screen_bottom) {
                 return None;
             }
-            let main = FindWindowW(w!("Shell_TrayWnd"), null_mut());
-            let buttons = FindWindowExW(main, null_mut(), w!("ReBarWindow32"), null_mut());
-            let (mut r, mut b) = (RECT::default(), RECT::default());
-            if !main.is_null()
-                && !buttons.is_null()
-                && GetWindowRect(bar, &mut r) != 0
-                && GetWindowRect(buttons, &mut b) != 0
+            let mut r = RECT::default();
+            if GetWindowRect(bar, &mut r) != 0
                 && r.left == left
                 && (r.top == bottom || r.bottom == bottom)
                 && r.bottom - r.top >= px(48.)
             {
-                // La barre secondaire expose toute sa largeur. Réserver au moins la
-                // même place aux icônes centrées que sur l'écran principal.
-                let limit = if bar == main {
-                    b.left
-                } else {
-                    let margin = (b.left - primary.position().x) as f64 / primary.scale_factor();
-                    let half = primary.size().width as f64 / primary.scale_factor() / 2.;
-                    left + px(margin).min((r.right - r.left) / 2 - px(half - margin))
-                };
+                let limit = starts.left(bar, r).unwrap_or(left);
                 if let Some(x) =
                     strip_slot(left, limit, scale, px(if minimal { 184. } else { 250. }))
                 {
@@ -447,12 +475,15 @@ pub(super) fn watch_strip(app: AppHandle) {
                 eprintln!("Impossible de créer la classe du bandeau");
                 return;
             }
+            // Le thread du bandeau reste actif pendant toute la durée de l'application.
+            let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
             let mut msg = std::mem::zeroed();
             loop {
                 while !state.strip_visible.load(Ordering::SeqCst) {
                     thread::park();
                 }
                 let mut strips = Vec::new();
+                let mut starts = StartButtons::default();
                 let timer = SetTimer(std::ptr::null_mut(), 0, 500, None);
                 if timer == 0 {
                     state.strip_visible.store(false, Ordering::SeqCst);
@@ -524,7 +555,7 @@ pub(super) fn watch_strip(app: AppHandle) {
                     let repaint = state.strip_dirty.swap(false, Ordering::SeqCst);
                     let minimal = state.prefs.lock().unwrap().minimal;
                     for (&hwnd, m) in strips.iter().zip(&monitors) {
-                        let Some((x, y, w, h)) = bounds(m, &primary, minimal) else {
+                        let Some((x, y, w, h)) = bounds(m, &mut starts, minimal) else {
                             if IsWindowVisible(hwnd) != 0 {
                                 ShowWindow(hwnd, SW_HIDE);
                             }

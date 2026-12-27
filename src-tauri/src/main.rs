@@ -161,12 +161,11 @@ fn clamp_axis(value: i32, origin: i32, extent: u32, length: u32) -> i32 {
 }
 
 fn strip_slot(left: i32, buttons: i32, scale: f64, width: i32) -> Option<i32> {
-    // Récupérer la marge de confort de la météo avant de réduire le bandeau.
-    // Conserver la largeur du mode minimal et l'espace du bouton Démarrer.
+    // Ancrer le bord droit à Démarrer, même si les icônes se décalent vers la droite.
     let px = |v: f64| (v * scale).ceil() as i32;
     let end = buttons - px(8.);
     let preferred = if width <= px(184.) { width } else { px(286.) };
-    let start = (end - preferred).clamp(left + px(128.), left + px(168.));
+    let start = (end - preferred).max(left + px(112.));
     (start + width <= end).then_some(start)
 }
 
@@ -315,15 +314,17 @@ fn set_strip(app: &AppHandle, visible: bool) -> Result<(), String> {
 
 #[test]
 fn strip_keeps_clear_of_start() {
-    assert_eq!(strip_slot(0, 600, 1.25, 358), Some(210));
+    assert_eq!(strip_slot(0, 600, 1.25, 358), Some(232));
+    assert_eq!(strip_slot(0, 545, 1.25, 313), Some(177));
+    assert_eq!(strip_slot(0, 628, 1., 250), Some(334));
     assert_eq!(strip_slot(0, 550, 1.25, 358), Some(182));
     assert_eq!(strip_slot(0, 571, 1.25, 313), Some(203));
-    assert_eq!(strip_slot(0, 516, 1.25, 313), Some(160));
-    assert_eq!(strip_slot(0, 413, 1., 250), Some(128));
-    assert_eq!(strip_slot(-1920, -1507, 1., 250), Some(-1792));
-    assert_eq!(strip_slot(0, 516, 1.25, 230), Some(210));
-    assert_eq!(strip_slot(0, 483, 1.25, 313), Some(160));
-    assert_eq!(strip_slot(0, 482, 1.25, 313), None);
+    assert_eq!(strip_slot(0, 516, 1.25, 313), Some(148));
+    assert_eq!(strip_slot(0, 413, 1., 250), Some(119));
+    assert_eq!(strip_slot(-1920, -1507, 1., 250), Some(-1801));
+    assert_eq!(strip_slot(0, 516, 1.25, 230), Some(276));
+    assert_eq!(strip_slot(0, 463, 1.25, 313), Some(140));
+    assert_eq!(strip_slot(0, 462, 1.25, 313), None);
     assert_eq!(strip_slot(0, 0, 1., 286), None);
 }
 
