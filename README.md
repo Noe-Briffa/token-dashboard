@@ -78,6 +78,8 @@ git push --atomic origin main "refs/tags/$tag"
 
 `npm version patch` synchronise les cinq fichiers de version et crée le commit et le tag. Utilise `minor` ou `major` pour changer de série. Le tag stable `vX.Y.Z` déclenche le [workflow de publication](https://github.com/Noe-Briffa/token-dashboard/actions/workflows/release.yml). Il vérifie les versions, exécute les tests et compile Tauri sous Windows. Une fois la compilation réussie, il publie l’installateur et sa somme SHA-256. Un simple push de branche ne publie rien.
 
+Si un tag existe déjà sans release, ouvre **Actions**, puis **Publication Windows** et **Run workflow**. Laisse la branche `main` sélectionnée et saisis le tag à publier. La compilation utilise le code du tag et ne remplace aucune release existante.
+
 ## Lire le dashboard
 
 - La période principale couvre aujourd’hui, 7, 14, 30, 90, 180 ou 365 jours, ou un intervalle personnalisé. Les jours sont calculés dans le fuseau `Europe/Paris`.
