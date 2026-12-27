@@ -44,6 +44,7 @@ jobs:
           node scripts/sync-version.cjs --check
       - run: npm ci --ignore-scripts
       - run: npm test
+      - run: cargo test --release --locked --manifest-path src-tauri/Cargo.toml
       - name: Compiler Tauri et le programme d’installation
         run: npm run tauri:build -- -- --locked
       - name: Préparer les fichiers de la version
@@ -58,6 +59,22 @@ jobs:
           "$hash  $file" | Set-Content -LiteralPath dist/SHA256SUMS.txt -Encoding ascii
           $notes = "docs/releases/$env:RELEASE_TAG.md"
           if (Test-Path -LiteralPath $notes) { Copy-Item -LiteralPath $notes -Destination dist/notes.md }
+      - name: Signer la mise à jour Windows
+        shell: pwsh
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TOKEN_DASHBOARD_SIGNING_KEY }}
+        run: |
+          if (!$env:TAURI_SIGNING_PRIVATE_KEY) { throw 'Clé de signature absente' }
+          $version = $env:RELEASE_TAG.Substring(1)
+          $file = 'Token-Dashboard-Windows-x64.exe'
+          node_modules/.bin/tauri signer sign --app-version $version -p "" "dist/$file"
+          if ($LASTEXITCODE) { throw 'Signature impossible' }
+          $asset = @{
+            signature = (Get-Content "dist/$file.sig" -Raw).Trim()
+            url = "https://github.com/Noe-Briffa/token-dashboard/releases/download/$env:RELEASE_TAG/$file"
+          }
+          @{ version = $version; platforms = @{ 'windows-x86_64' = $asset } } |
+            ConvertTo-Json -Depth 4 | Set-Content dist/latest.json -Encoding utf8NoBOM
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: windows
@@ -83,5 +100,5 @@ jobs:
           sha256sum --check SHA256SUMS.txt
           notes=(--generate-notes)
           if [[ -f notes.md ]]; then notes=(--notes-file notes.md); fi
-          gh release create "$RELEASE_TAG" Token-Dashboard-Windows-x64.exe SHA256SUMS.txt \
+          gh release create "$RELEASE_TAG" Token-Dashboard-Windows-x64.exe SHA256SUMS.txt latest.json \
             --repo "$GITHUB_REPOSITORY" --verify-tag --title "Token Dashboard ${RELEASE_TAG#v}" "${notes[@]}"

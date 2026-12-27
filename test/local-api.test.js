@@ -1,0 +1,31 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+
+test('local dashboard isolates requests and serves the lightweight home view', async t => {
+  const dir = mkdtempSync(join(tmpdir(),'dashboard-local-'));
+  process.env.AI_USAGE_TRAY='1';
+  process.env.AI_USAGE_DATA_DIR=process.env.AI_USAGE_LEGACY_DATA_DIR=process.env.CODEX_HOME=dir;
+  const {startServer,stopServer}=await import('../src/server.js');
+  const {url}=await startServer({port:0});
+  t.after(async()=>{ await stopServer(); rmSync(dir,{recursive:true,force:true}); });
+  const result=await fetch(url+'/api/today');
+  assert.equal(result.status,200);
+  assert.equal(result.headers.get('cross-origin-resource-policy'),'same-origin');
+  const stats=await result.json();
+  assert.equal(stats.sessions,0);
+  assert.equal(stats.tokens,0);
+  assert.equal(stats.workedSeconds,0);
+  assert.equal((await fetch(url+'/api/today',{headers:{'Sec-Fetch-Site':'cross-site'}})).status,403);
+  assert.equal((await fetch(url+'/api/today',{method:'PUT'})).status,405);
+  assert.equal((await fetch(url+'/api/update',{method:'POST'})).status,403);
+  const save = n => fetch(url+'/api/settings',{method:'POST',body:JSON.stringify({monthly_usd:n})});
+  assert.equal((await save(-1)).status,400);
+  assert.equal((await save(20)).status,200);
+  const {summary}=await (await fetch(url+'/api/data?period=7&to=2026-03-30')).json();
+  assert.equal(summary.monthly,'20');
+  assert.equal(summary.previous.from,'2026-03-17');
+  assert.equal(summary.previous.to,'2026-03-23');
+});

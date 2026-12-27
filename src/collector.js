@@ -1,3 +1,4 @@
+import { quotaPlan } from './quota-plan.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
@@ -766,6 +767,22 @@ export function forecastLimits(db, limits) {
       atReset: Math.max(0, window.remaining - hourly * (reset - now) / hour),
       sustainableHourly: window.remaining * hour / (reset - now),
     } };
+  }
+  for (const item of [result.primary, result.secondary]) {
+    const f = item?.forecast;
+    if (!f) continue;
+    const density = (f.samples-1) / f.hours;
+    f.confidence = !f.recent || f.samples < 4 || density < 0.5 ? 'faible'
+      : f.samples >= 8 && density >= 2 && f.hours >= (item.seconds > 86400 ? 12 : 0.75) ? 'élevée' : 'moyenne';
+  }
+  const week = result.secondary;
+  if (week?.pace && week.seconds <= 8 * 86400) {
+    const rows = db.prepare(`SELECT taken_at t, secondary_reset AS reset, secondary_remaining remaining
+      FROM limits_history WHERE plan IS ? AND taken_at < ? AND secondary_reset IS NOT NULL
+      AND secondary_remaining IS NOT NULL ORDER BY taken_at`).all(limits.plan ?? null, limits.fetchedAt);
+    const { forecast, ...plan } = quotaPlan(rows, week, now);
+    week.plan = plan;
+    if (forecast) week.forecast = forecast;
   }
   return result;
 }

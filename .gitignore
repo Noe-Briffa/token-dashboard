@@ -1,9 +1,10 @@
 data/
+*.key
+*.key.pub
 *.sqlite
 node_modules/
 release/
 dist/
-.gitnexus
 .playwright-cli/
 src-tauri/runtime/node.exe
 src-tauri/target/

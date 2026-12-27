@@ -24,13 +24,19 @@ export function availableQuota(limits, selected) {
 
 export function quotaWarnings(previous, current, prefs) {
   if (current?.status !== 'connected' || !previous) return [];
+  if (previous.plan !== current.plan) return [];
+  const risk = item => {
+    const f = item?.forecast;
+    return f?.exhaustsAt && f.confidence !== 'faible' && (f.confidence == null ||
+      Date.parse(item.resetsAt)-Date.parse(f.exhaustsAt) >= (item.seconds>86400?3600000:300000));
+  };
   const warnings = [];
   for (const [key, name] of [['primary','5 h'],['secondary','7 j']]) {
     const before = previous[key], after = current[key];
     if (!after?.resetsAt || before?.resetsAt !== after.resetsAt) continue;
     const threshold = [5,10,20].find(n => before.remaining > n && after.remaining <= n);
     if (prefs.alerts && threshold) warnings.push(`${name} · ${Math.round(after.remaining)} % restants`);
-    else if (prefs.predict && after.forecast?.exhaustsAt && !before.forecast?.exhaustsAt && after.remaining > 0) {
+    else if (prefs.predict && risk(after) && !risk(before) && after.remaining > 0) {
       warnings.push(`${name} · Épuisement prévisionnel le ${dateTime(after.forecast.exhaustsAt)}`);
     }
   }
@@ -104,7 +110,43 @@ export function quotaTrack(item, valid) {
   </span>`;
 }
 
-function quotaStrip(item, which, valid, note) {
+const pct = n => Number.isFinite(n) ? n.toLocaleString('fr-FR',{maximumFractionDigits:1})+' %' : 'N/D';
+
+function todayCard(limits, note) {
+  const item = limits.secondary || limits.primary;
+  if (!item) return '<div class="day-hero"><h2>Quota Codex</h2><p>'+note+'</p><button data-tab="quotas">Voir les quotas</button></div>';
+  const valid = limits.status === 'connected';
+  const f = valid && item.forecast, plan = valid && item.plan;
+  const forecast = !valid ? note : item.remaining===0 ? 'Quota épuisé' : !f ? 'Projection en attente'
+    : f.exhaustsAt ? 'Épuisement prévisionnel le '+dateTime(f.exhaustsAt) : pct(f.atReset)+' prévus à la recharge';
+  return `<div class="day-hero">
+    <div class="q-row"><h2>Quota ${limits.secondary?'7 jours':'5 heures'}</h2><button data-tab="quotas">Historique ↗</button></div>
+    <div class="day-main"><div><strong>${pct(item.remaining)}</strong> ${valid?'restants':'au dernier relevé'}</div>
+    ${plan ? '<div><strong>'+pct(plan.budget)+'</strong> encore utilisables aujourd’hui</div>':''}</div>
+    ${quotaTrack(item,valid)}
+    <div class="q-row"><span class="${valid?paceColor(item):''}">${valid?paceLabel(item,true):''}</span>
+    <span>${item.resetsAt?'Recharge le '+dateTime(item.resetsAt):'Recharge inconnue'}</span></div>
+    <p class="${f?.exhaustsAt?'fast':''}">${forecast}${f?' · Confiance '+f.confidence:''}</p>
+    ${plan?`<small>${plan.usedToday===null?'Premier relevé du jour':pct(plan.usedToday)+' consommés depuis le premier relevé du jour'} · Budget en % du quota hebdomadaire, ${plan.learned?'adapté à tes horaires':'réparti sur les heures restantes'} · Heure de Paris</small>`:''}
+  </div>`;
+}
+
+function cycleHistory(item) {
+  const cycles = item?.plan?.cycles;
+  if (!cycles) return '';
+  return `<section class="cycles"><h2>Cycles précédents</h2>
+    <small>Dernier solde observé avant chaque recharge · 30 jours d’historique</small>
+    ${cycles.map(c => `<div class="cycle"><span>Fin le ${dateTime(c.end)}</span><meter min="0" max="100" value="${c.remaining}" aria-label="Solde observé"></meter><b>${pct(c.remaining)}</b><small>Relevé le ${dateTime(c.last)}</small></div>`).join('') || '<p>Le premier cycle apparaîtra après la recharge.</p>'}
+  </section>`;
+}
+
+function stripHistory(history, which) {
+  const bins = quotaBuckets(history, which?'s':'p', Date.now(), which?7:1, 24);
+  if (!bins.some(b=>b.value!==null)) return '';
+  return '<span class="strip-history" aria-hidden="true">'+bins.map(b=>'<i style="height:'+(b.value==null?0:Math.max(b.value,4))+'%"></i>').join('')+'</span>';
+}
+
+function quotaStrip(item, which, valid, note, history, minimal) {
   const remaining = item ? `${Math.round(item.remaining)} % restants` : 'Indisponible';
   const f = item?.forecast;
   const estimate = !valid ? note : item.remaining === 0 ? 'Quota épuisé'
@@ -114,11 +156,12 @@ function quotaStrip(item, which, valid, note) {
   const recharge = item?.resetsAt ? 'Recharge le '+dateTime(item.resetsAt) : 'Recharge inconnue';
   const short = valid && f?.exhaustsAt && item.remaining > 0 ? 'Fin prévue '+stamp(f.exhaustsAt)
     : valid && f && item.remaining > 0 ? 'Solde prévu '+Math.round(f.atReset)+' %' : estimate;
-  return `<div class="strip q-row">
+  return `<div class="strip q-row${minimal?' minimal':''}">
     <button data-view="side" class="strip-info" title="${estimate} · ${recharge}">
       <b>${logo}${which?'7 j':'5 h'} · ${remaining}</b>
       <b class="${paceColor(item)}">${valid ? paceLabel(item,true) : ''}</b>
       ${quotaTrack(item,valid)}
+      ${stripHistory(history,which)}
       <small><span>${short}</span>${item?.resetsAt?'<span>Recharge '+stamp(item.resetsAt)+'</span>':''}</small>
     </button>${button('hidden','close','Masquer')}</div>`;
 }
@@ -163,7 +206,7 @@ export function createDashboard({ forecastLabel, onTab, onTheme }) {
   const native = Boolean(window.tdNative);
   document.documentElement.classList.toggle('native', native);
   const invoke = async (action,value=null) => native ? window.__TAURI_INTERNALS__.invoke('desktop',{action,value}) : null;
-  let mode = 'hidden', tab = 'quotas', which = 0, days = 1;
+  let mode = 'hidden', tab = 'today', which = 1, days = 7;
   let limits = {status:'loading'}, history = [], historyError = false, previous, prefs = {};
   let lastCheck = 0, pending, started = false;
   const status = text => { $('#pref-status').textContent = text; };
@@ -175,6 +218,11 @@ export function createDashboard({ forecastLabel, onTab, onTheme }) {
     const active = [limits.primary,limits.secondary], selected = active[which];
     const valid = limits.status==='connected', note = valid?'':messages[limits.status]||'Service indisponible';
     const time = limits.fetchedAt ? (Date.now()-Date.parse(limits.fetchedAt)>86400000 ? dateTime(limits.fetchedAt):clock(limits.fetchedAt)) : '';
+    if (full && tab === 'today') {
+      $('#day-quota').innerHTML = todayCard(limits,note);
+      return;
+    }
+    if (full && tab !== 'quotas') return;
     const single = active.filter(Boolean).length === 1;
     const gauges = active.map((item, i) => item || !single ? meter(item,i,mini,valid) : '').join('');
     const chooseWindow = compact => single
@@ -187,7 +235,7 @@ export function createDashboard({ forecastLabel, onTab, onTheme }) {
     const focus = target.contains(document.activeElement) ? document.activeElement : null;
     const oldIndex = Array.from(target.querySelectorAll('.plot button')).indexOf(focus);
     if (mode==='strip') {
-      target.innerHTML = quotaStrip(selected, which, valid, note);
+      target.innerHTML = quotaStrip(selected, which, valid, note, history, prefs.minimal);
     } else if (mini) {
       target.innerHTML = `<div class="widget"><div class="q-row drag"><b>${logo}Codex <small>${valid?'Restant':time?'Hors ligne':'Indisponible'}</small></b><div class="tools">${button('flyout','unpin','Revenir au volet')}${close}</div></div>
         <div class="pair">${gauges}</div></div>`;
@@ -205,7 +253,7 @@ export function createDashboard({ forecastLabel, onTab, onTheme }) {
         ${valid&&selected?'<div class="q-row balance-row"><b>'+paceLabel(selected,true)+'</b></div>'+quotaTrack(selected,true):''}
         ${note?'<p class="quota-note">'+note+'</p>':''}
         ${chart(history,limits,which,days,false,historyError)}
-        <div class="q-summary">${valid&&selected?forecastLabel(selected):''}<small>${time?'Dernier relevé à '+time:'Aucun relevé récent'}</small></div>`;
+        <div class="q-summary">${valid&&selected?forecastLabel(selected):''}<small>${time?'Dernier relevé à '+time:'Aucun relevé récent'}</small></div>${which?cycleHistory(selected):''}`;
     }
     if (full && limits.plan) {
       const caption = target.querySelector('.quota-head p');
@@ -216,8 +264,20 @@ export function createDashboard({ forecastLabel, onTab, onTheme }) {
     else if (focus?.dataset.window) target.querySelector('[data-window="'+focus.dataset.window+'"]')?.focus({preventScroll:true});
     else if (focus?.dataset.view) target.querySelector('[data-view="'+focus.dataset.view+'"]')?.focus({preventScroll:true});
   }
+  let lastHistory = 0;
+  async function readHistory() {
+    if (Date.now()-lastHistory < 300000 && !historyError) return;
+    try {
+      const response = await fetch('/api/limits/history?days='+(window.tdStrip?7:30));
+      if(!response.ok) throw new Error();
+      history=(await response.json()).points;
+      lastHistory=Date.now();
+      historyError=false;
+    } catch {historyError=true;}
+  }
   async function refreshLimits(force=false) {
     if (pending) return pending;
+    if (force) lastHistory = 0;
     const now = Date.now();
     if (!force && now-lastCheck < 60000) {return {ok:limits.status==='connected'};}
     pending = (async()=>{
@@ -226,20 +286,21 @@ export function createDashboard({ forecastLabel, onTab, onTheme }) {
         if (!response.ok) throw new Error('Quotas indisponibles');
         limits = await response.json();
         if (limits.status==='connected') {
-          const warnings = quotaWarnings(previous,limits,prefs);
+          const warnings = window.tdStrip ? [] : quotaWarnings(previous,limits,prefs);
           if (warnings.length) invoke('alert',warnings.join(' · ')).catch(problem);
           previous=limits;
         }
       } catch {
         limits={...limits,status:'network'};
       }
-      const nextWindow = availableQuota(limits, which);
+      const nextWindow = availableQuota(limits, window.tdStrip ? 1 : which);
       if (nextWindow !== which) { which = nextWindow; days = which ? 7 : 1; }
       lastCheck=Date.now();
-        if (window.tdStrip) {
-          renderLimits();
-          return {ok:limits.status==='connected',limits};
-        }
+      if (window.tdStrip) {
+        await readHistory();
+        renderLimits();
+        return {ok:limits.status==='connected',limits};
+      }
       const label = [limits.primary,limits.secondary]
         .map((item,i) => item ? `${i?'7 j':'5 h'} · ${Math.round(item.remaining)} % restants` : '')
         .filter(Boolean).join(' | ');
@@ -250,13 +311,10 @@ export function createDashboard({ forecastLabel, onTab, onTheme }) {
       const time = limits.fetchedAt ? ' · '+dateTime(limits.fetchedAt) : '';
       invoke('tooltip',`Codex · ${label}${trend}${time}${limits.status==='connected'?'':' · Indisponible'}`).catch(problem);
       renderLimits();
-      try {
-        const response = await fetch('/api/limits/history?days=30');
-        if(!response.ok) throw new Error();
-        history=(await response.json()).points;
-        historyError=false;
-      } catch {historyError=true;}
-      renderLimits();
+      if (mode==='side' || (mode==='analysis' && tab==='quotas')) {
+        await readHistory();
+        renderLimits();
+      }
       return {ok:limits.status==='connected',limits};
     })().finally(()=>{pending=null;});
     return pending;
@@ -267,16 +325,18 @@ export function createDashboard({ forecastLabel, onTab, onTheme }) {
     document.body.dataset.tab=key;
     for (const b of document.querySelectorAll('#views button')) b.setAttribute('aria-pressed',String(b.dataset.tab===key));
     $('#shared').hidden=!['activity','conversations'].includes(key);
+    $('#today').hidden=key!=='today';
     $('#limits').hidden=key!=='quotas';
     $('#activity-view').hidden=key!=='activity';
     $('#conversation-view').hidden=key!=='conversations';
     $('#settings-view').hidden=key!=='settings';
     $('#sessions-panel').open=key==='conversations';
-    $('#status').hidden=key==='quotas';
+    $('#status').hidden=key==='quotas' && $('#update').hidden;
     $('#metric').parentElement.hidden=key==='conversations';
     $('#min-tokens').parentElement.hidden=key==='conversations';
     window.scrollTo(0,0);
-    if(key==='quotas')renderLimits();
+    if (key==='quotas' || key==='today') renderLimits();
+    if (key==='quotas') readHistory().then(renderLimits);
     else onTab(key);
   }
 
@@ -288,6 +348,7 @@ export function createDashboard({ forecastLabel, onTab, onTheme }) {
     if (mode==='hidden') return;
     if (mode==='analysis') setTab(tab);
     else renderLimits();
+    if (mode==='side' && !pending && lastCheck) readHistory().then(renderLimits);
     refreshLimits();
   }
   async function show(next) {
@@ -372,7 +433,7 @@ export function createDashboard({ forecastLabel, onTab, onTheme }) {
         onTheme(prefs.theme);
         applyAccent(prefs.accent);
         if(window.tdStrip){
-          window.tdStyle=(theme,accent)=>{onTheme(theme);applyAccent(accent);};
+          window.tdStyle=(theme,accent,minimal)=>{onTheme(theme);applyAccent(accent);prefs.minimal=minimal;renderLimits();};
           window.tdShow=display;
           prefs.monitor=false;
           display(requestedMode ?? state.mode);
@@ -380,6 +441,9 @@ export function createDashboard({ forecastLabel, onTab, onTheme }) {
           return;
         }
         $('#windows-prefs').hidden=false;
+        const count = await invoke('screens');
+        for (let i=0;i<count;i++) $('#screens').add(new Option(i?'Écran '+(i+1):'Écran principal',String(i)));
+        if (prefs.screens !== 'all' && Number(prefs.screens)>=count) $('#screens').add(new Option('Écran déconnecté',prefs.screens));
         for(const el of document.querySelectorAll('#windows-prefs input,#windows-prefs select,#theme,#accent')){
           const key=el.id,field=el.type==='checkbox'?'checked':'value';
           el[field]=prefs[key];
@@ -419,7 +483,7 @@ export function createDashboard({ forecastLabel, onTab, onTheme }) {
     if(!started)return;
     if(mode==='hidden'||document.hidden){
       if(prefs.monitor && Date.now()-lastCheck>=300000 && !['auth_expired','not_connected','not_applicable'].includes(limits.status))refreshLimits();
-    } else refreshLimits();
+    } else if (!window.tdStrip || Date.now()-lastCheck>=300000) refreshLimits();
   },30000);
   return { start, setTab, refreshLimits, active:()=>mode==='analysis' && tab!=='quotas', visible:()=>mode!=='hidden' };
 }

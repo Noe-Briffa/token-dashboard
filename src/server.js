@@ -88,7 +88,8 @@ let resolveProject;
 db.function('current_project', (platform, id, original) => resolveProject(platform, id, original));
 const projectSql = 'current_project(s.platform, s.id, s.project)';
 const normalizedProjectSql = `LOWER(REPLACE(COALESCE(${projectSql}, ''), char(92), '/'))`;
-const generalProjectSql = `(${normalizedProjectSql} = 'c:/users/noebr' OR ${normalizedProjectSql} = 'c:/users/noebr/documents/opencode' OR ${normalizedProjectSql} LIKE 'c:/users/noebr/documents/opencode/%')`;
+db.function('general_project', value => Number(/^[a-z]:\/users\/[^/]+(?:\/documents\/opencode(?:\/.*)?)?$/i.test(value.replace(/\/+$/, ''))));
+const generalProjectSql = `general_project(${normalizedProjectSql})`;
 function costs() { return buildCosts(subscriptionEnabled()); }
 const parisDate = new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/Paris' });
 const parisDateStr = (d) => parisDate.format(d);
@@ -315,6 +316,18 @@ function conversationDetails(sessions, base, params, price) {
   return conversations;
 }
 
+function todaySummary() {
+  const day = parisDateStr(new Date());
+  resolveProject = projectResolver(path.dirname(defaultCodexRoot()));
+  const { where, params } = filters(new URLSearchParams({from:day, to:day}));
+  const base = selectBase(where);
+  const summary = db.prepare(`SELECT ${sessionCount} sessions,
+    COUNT(DISTINCT CASE WHEN ${nonemptyRow} THEN ${projectSql} END) projects,
+    COALESCE(SUM(${tokenTotal}),0) tokens ${base}`).get(...params);
+  const [{workedSeconds}] = dailyAgents(base,params,[day]);
+  return { ...summary, day, workedSeconds, refreshed:lastRefreshAt.codex };
+}
+
 export function data(query) {
   resolveProject = projectResolver(path.dirname(defaultCodexRoot()));
   const range = calendar(query), activityRange = activityCalendar(query), ranged = new URLSearchParams(query);
@@ -325,6 +338,16 @@ export function data(query) {
   activityQuery.set('from', activityRange.start); activityQuery.set('to', activityRange.end);
   const activityFilters = filters(activityQuery), activityBase = selectBase(activityFilters.where);
   const summary = db.prepare(`SELECT ${sessionCount} sessions, COALESCE(SUM(s.model_calls),0) calls, COALESCE(SUM(CASE WHEN s.platform='codex' AND s.model_calls=0 THEN ${tokenTotal} ELSE 0 END),0) historical_tokens, COALESCE(SUM(s.input_tokens),0) input, COALESCE(SUM(s.cached_input_tokens),0) cached, COALESCE(SUM(s.output_tokens),0) output, COALESCE(SUM(s.reasoning_tokens),0) reasoning, COALESCE(SUM(${tokenTotal}),0) total, COALESCE(SUM(CASE WHEN s.platform='codex' THEN s.input_tokens END),0) codex_input, COALESCE(SUM(CASE WHEN s.platform='codex' THEN s.cached_input_tokens END),0) codex_cached, COALESCE(SUM(CASE WHEN s.platform='codex' THEN s.output_tokens END),0) codex_output, COALESCE(SUM(CASE WHEN s.platform='codex' THEN s.reasoning_tokens END),0) codex_reasoning, COALESCE(SUM(CASE WHEN s.platform='opencode' THEN s.input_tokens END),0) opencode_input, COALESCE(SUM(CASE WHEN s.platform='opencode' THEN s.cached_input_tokens END),0) opencode_cached, COALESCE(SUM(s.cached_input_tokens * (1 + s.long_context) * (COALESCE(p.input_usd_per_million,0) - COALESCE(p.cached_input_usd_per_million,0)) / 1000000.0),0) cache_saved, SUM(${price.api}) api_cost, SUM(${price.paid}) paid_cost, SUM(${price.part.input}) input_api_cost, SUM(${price.part.cached}) cached_api_cost, SUM(${price.part.output}) output_api_cost, SUM(${price.part.reasoning}) reasoning_api_cost, SUM(${price.paidPart(price.part.input)}) input_paid_cost, SUM(${price.paidPart(price.part.cached)}) cached_paid_cost, SUM(${price.paidPart(price.part.output)}) output_paid_cost, SUM(${price.paidPart(price.part.reasoning)}) reasoning_paid_cost, COALESCE(SUM(CASE WHEN ${missingPriceCond} THEN ${tokenTotal} ELSE 0 END),0) missing_price_tokens, COUNT(DISTINCT CASE WHEN ${missingPriceCond} THEN s.platform || '__' || COALESCE(s.model,'') END) missing_price_models ${base}`).get(...params);
+  summary.codexApi = db.prepare(`SELECT SUM(${price.api}) amount, SUM(CASE WHEN ${missingPriceCond} THEN 1 ELSE 0 END) missing ${base} AND s.platform='codex'`).get(...params);
+  summary.monthly = db.prepare("SELECT value FROM app_settings WHERE key='monthly_usd'").get()?.value ?? '';
+  const prior = new URLSearchParams(ranged);
+  prior.set('to', shiftDate(range.start,-1));
+  prior.set('from', shiftDate(range.start,-range.days.length));
+  const previous = filters(prior);
+  summary.previous = db.prepare(`SELECT SUM(${tokenTotal}) total, SUM(${price.api}) api_cost
+    ${selectBase(previous.where)}`).get(...previous.params);
+  summary.previous.from = prior.get('from');
+  summary.previous.to = prior.get('to');
   const dailyRows = db.prepare(`SELECT paris_day(s.started_at) day, COALESCE(s.model,'Modèle inconnu') model, SUM(${tokenTotal}) total, SUM(s.cached_input_tokens) cache_tokens, SUM(CASE WHEN ${missingPriceCond} THEN ${tokenTotal} ELSE 0 END) missing, SUM(${price.api}) api_cost, SUM(${price.paid}) paid_cost ${base} GROUP BY day, s.model`).all(...params);
   const byDay = new Map(range.days.map((day) => [day, []])); for (const row of dailyRows) byDay.get(row.day)?.push(row);
   const daily = range.days.map((day) => ({ day, series: byDay.get(day) }));
@@ -368,6 +391,11 @@ export function data(query) {
 }
 export function saveSettings(body) {
   if (body == null || typeof body !== 'object') throw new Error('Réglages invalides');
+  if (body.monthly_usd !== undefined) {
+    const n = body.monthly_usd;
+    if (n !== '' && (!Number.isFinite(n) || n < 0 || n > 100000)) throw new Error('Montant invalide');
+    db.prepare("INSERT OR REPLACE INTO app_settings(key,value) VALUES ('monthly_usd',?)").run(String(n));
+  }
   if (body.openai_subscription !== undefined) {
     const value = body.openai_subscription === true || body.openai_subscription === 'true' ? 'true' : 'false';
     db.prepare("INSERT INTO app_settings (key, value) VALUES ('openai_subscription', ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value").run(value);
@@ -404,7 +432,8 @@ function savePricing(body) {
   return { saved: updates.length };
 }
 let localCommit = null;
-const gitRepository = fs.existsSync(path.join(root, '.git'));
+const gitRepository = fs.existsSync(path.join(root, '.git','HEAD')) && process.env.AI_USAGE_TRAY !== '1' &&
+  fs.readFileSync(path.join(root,'.git','HEAD'),'utf8').trim()==='ref: refs/heads/main';
 if (gitRepository) {
   try { localCommit = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: root, timeout: 10000, stdio: ['ignore', 'pipe', 'ignore'] }).toString().trim() || null; } catch { /* pas un clone git, maj auto désactivée */ }
 }
@@ -438,10 +467,28 @@ async function readBody(req) {
   catch { throw new Error('JSON invalide'); }
 }
 
+// Les fenêtres Tauri partagent un serveur. Une seule lecture et une seule projection par relevé.
+let pendingLimits, lastSample, projection;
+async function quotaSnapshot(force) {
+  const sample = await (pendingLimits ??= collectCodexLimits(force ? {cacheMs:0} : {})
+    .finally(() => { pendingLimits = null; }));
+  if (sample !== lastSample) {
+    recordLimitsHistory(db, sample);
+    projection = forecastLimits(db, sample);
+    lastSample = sample;
+  }
+  return projection;
+}
+
 const server = http.createServer(async (req, res) => {
   try {
     const url = new URL(req.url, 'http://127.0.0.1');
-    if (!req.headers.host || !isAllowedPost(req)) return sendJson(res, { error: 'Origine non autorisée' }, 403);
+    const source = req.headers['sec-fetch-site'];
+    if (!['GET','POST'].includes(req.method)) return sendJson(res, {error:'Méthode refusée'},405);
+    if (!req.headers.host || !req.headers.host.endsWith(':'+req.socket.localPort)
+        || (source && !['same-origin','none'].includes(source)) || !isAllowedPost(req)) return sendJson(res, { error: 'Origine non autorisée' }, 403);
+    res.setHeader('Cross-Origin-Resource-Policy','same-origin');
+    res.setHeader('Referrer-Policy','no-referrer');
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Content-Security-Policy', "default-src 'self'; connect-src 'self' https://api.github.com; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'");
     if (req.method === 'POST' && url.pathname === '/api/refresh') {
@@ -452,11 +499,10 @@ const server = http.createServer(async (req, res) => {
     if (url.pathname === '/api/adtention/balance') return sendJson(res, await adtentionBalance());
     if (req.method === 'POST' && url.pathname === '/api/pricing') return sendJson(res, savePricing(await readBody(req)));
     if (req.method === 'POST' && url.pathname === '/api/settings') return sendJson(res, saveSettings(await readBody(req)));
+    if (url.pathname === '/api/today') return sendJson(res, todaySummary());
     if (url.pathname === '/api/data') return sendJson(res, data(url.searchParams));
     if (url.pathname === '/api/limits') {
-      const limits = await collectCodexLimits(url.searchParams.get('force') === '1' ? { cacheMs: 0 } : {});
-      recordLimitsHistory(db, limits);
-      return sendJson(res, forecastLimits(db, limits));
+      return sendJson(res, await quotaSnapshot(url.searchParams.get('force') === '1'));
     }
     if (url.pathname === '/api/limits/history') {
       const days = Math.min(30, Math.max(1, Number(url.searchParams.get('days')) || 7));
@@ -464,14 +510,18 @@ const server = http.createServer(async (req, res) => {
       return sendJson(res, { points });
     }
     if (url.pathname === '/api/version') return sendJson(res, { stamp: Math.max(...['index.html', 'app.js', 'dashboard.js', 'style.css'].map((f) => fs.statSync(path.join(publicDir, f)).mtimeMs)), commit: localCommit, activityVersion: ACTIVITY_VERSION });
-    if (req.method === 'POST' && url.pathname === '/api/update') return sendJson(res, pullUpdate());
+    if (req.method === 'POST' && url.pathname === '/api/update') {
+      if (!gitRepository || process.env.AI_USAGE_TRAY === '1' || req.headers['x-dashboard-update'] !== '1'
+          || !req.headers.origin) return sendJson(res,{error:'Mise à jour refusée'},403);
+      return sendJson(res, pullUpdate());
+    }
     if (url.pathname === '/favicon.svg') return sendFile(res, path.join(root, 'assets', 'logo.svg'));
     if (url.pathname === '/') return sendFile(res, path.join(publicDir, 'index.html'));
     if (url.pathname === '/dashboard.js') return sendFile(res, path.join(publicDir, 'dashboard.js'));
     if (url.pathname === '/app.js') return sendFile(res, path.join(publicDir, 'app.js'));
     if (url.pathname === '/style.css') return sendFile(res, path.join(publicDir, 'style.css'));
     res.writeHead(404); res.end('Not found');
-  } catch (error) { sendJson(res, { error: error.message }, 400); }
+  } catch (error) { sendJson(res, { error: error.code ? 'Données locales indisponibles' : error.message }, 400); }
 });
 export function startServer({ open = false, port = process.env.PORT ? Number(process.env.PORT) : 0 } = {}) {
   if (server.listening) {

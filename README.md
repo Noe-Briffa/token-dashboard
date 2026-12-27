@@ -64,6 +64,8 @@ Le serveur classique utilise le serveur HTTP et SQLite intégrés à Node. Tauri
 
 ### Mettre à jour l'application installée
 
+À partir de la 0.3.0, l’application Tauri vérifie les mises à jour au lancement puis toutes les six heures. Réglages permet une vérification manuelle et propose l’installation automatique au démarrage discret de Windows. Cette option est désactivée par défaut. La version 0.2.3 nécessite une première mise à jour manuelle.
+
 La version Tauri ne se met pas encore à jour automatiquement.
 
 1. Ferme l'application.
@@ -74,6 +76,8 @@ La version Tauri ne se met pas encore à jour automatiquement.
 L'installateur remplace les fichiers de l'application. Les sessions, les tarifs et l'historique restent dans `%APPDATA%\ai-usage-monitor\data\usage.sqlite`.
 
 ### Publier une version
+
+Le secret Actions `TOKEN_DASHBOARD_SIGNING_KEY` doit correspondre à la clé publique Tauri. Conserve une sauvegarde privée hors du dépôt. La publication génère `latest.json` avec la signature de l’installateur Windows x64 liée à la version. La signature de mise à jour ne remplace pas Authenticode.
 
 Sur `main` à jour, enregistre les changements dans Git. Pour rédiger des notes personnalisées, ajoute `docs/releases/vX.Y.Z.md` à ce commit. Si ce fichier est absent, GitHub génère les notes.
 
@@ -91,6 +95,10 @@ git push --atomic origin main "refs/tags/$tag"
 Si un tag existe déjà sans release, ouvre **Actions**, puis **Publication Windows** et **Run workflow**. Laisse la branche `main` sélectionnée et saisis le tag à publier. La compilation utilise le code du tag et ne remplace aucune release existante.
 
 ## Lire le dashboard
+
+La vue **Aujourd’hui** réunit le budget de quota d’ici minuit, la projection, la recharge et l’activité de toutes les sources. Survole le bandeau pour afficher son historique. Dans Réglages, choisis un écran ou tous les écrans, le format minimaliste et, si souhaité, le prix mensuel en dollars pour comparer les coûts dans Activité. Dans Conversations, trie par coût API pour retrouver les échanges les plus coûteux.
+
+Consulte [l’audit et les règles de calcul](docs/audit-0.3.0.md) pour les seuils de confiance et les limites des estimations.
 
 - La période principale couvre aujourd’hui, 7, 14, 30, 90, 180 ou 365 jours, ou un intervalle personnalisé. Les jours sont calculés dans le fuseau `Europe/Paris`.
 - « Conversations et sous-agents » donne accès à toutes les conversations de la période. Recherche un titre, un projet, un identifiant ou un surnom. Déplie la ligne pour comparer les appels, les modèles, les tokens, leur part et le coût API estimé de chaque agent. Le total inclut déjà les sous-agents. La recherche locale conserve le total de la conversation, alors que les filtres généraux recalculent les totaux.
@@ -129,7 +137,7 @@ Sous Windows, la base partagée par les versions web et Tauri est `%APPDATA%\ai-
 
 ## Connexions externes
 
-Les journaux de conversation restent locaux. Pour les quotas, le serveur utilise les identifiants de `auth.json` auprès de ChatGPT. Le solde ADtention est demandé si OpenCode est affiché et qu’un identifiant local existe. La version lancée depuis Git consulte GitHub pour les mises à jour. Leur installation exige une action explicite.
+Les journaux de conversation restent locaux. Pour les quotas, le serveur utilise les identifiants de `auth.json` auprès de ChatGPT. Le solde ADtention est demandé si OpenCode est affiché et qu’un identifiant local existe. La version Tauri et la branche Git principale consultent GitHub pour les mises à jour. L’installation automatique est facultative sous Windows.
 
 ## Dépannage
 

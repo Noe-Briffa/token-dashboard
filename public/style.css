@@ -628,3 +628,33 @@ html.docked:has(body[data-view="strip"]),html.docked body[data-view="strip"],htm
 }
 #compact .meter small.fast,#compact .meter small.slow { font-size:11px; }
 html:not(.native) body[data-view="strip"] #compact { max-width:286px; max-height:48px; }
+
+.day-hero { padding:20px 24px; border:1px solid var(--line); border-radius:16px; background:linear-gradient(112deg,var(--accent-soft),var(--surface) 80%); }
+.day-hero h2,.day-heading h2,#insights h2,.cycles h2 { margin:0; font-size:16px; font-weight:600; }
+.day-hero button,.day-heading button { background:transparent; color:var(--accent); border:0; padding:4px; font-size:13px; }
+.day-main,.day-heading { display:flex; align-items:baseline; justify-content:space-between; flex-wrap:wrap; gap:10px; margin:18px 0 10px; }
+.day-main strong { font-size:clamp(26px,4vw,36px); font-weight:600; letter-spacing:-.04em; }
+.day-main div+div strong { color:var(--accent); font-size:24px; }
+.day-hero .track { height:9px; background:var(--line); margin-bottom:10px; }
+.day-hero p { font-weight:550; margin:18px 0 4px; }
+.day-hero .q-row,.day-hero small,.cycles small,#insights small { font-size:12px; color:var(--ink-muted); }
+.day-grid { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:12px; }
+.day-grid .metric { min-width:0; padding:12px; border-radius:12px; background:var(--surface-muted); }
+.day-grid .metric strong { display:block; font-size:clamp(18px,2.4vw,23px); margin:4px 0; overflow-wrap:anywhere; }
+#insights .day-grid { margin-top:12px; }
+.cycles { border-top:1px solid var(--line); padding:18px 0; margin-top:12px; }
+.cycle { display:grid; grid-template-columns:1fr 1fr 68px 1.3fr; align-items:center; gap:10px; padding:8px 0; font-size:13px; }
+.cycle meter { width:100%; }
+#monthly-cost { width:115px; }
+.strip-history { grid-column:1/-1; display:none; height:14px; align-items:flex-end; gap:2px; }
+.strip-history i { flex:1; background:var(--bar); border-radius:1px; }
+#compact .strip.minimal .strip-info b:nth-child(2),#compact .strip.minimal .strip-info small,
+#compact .strip-info:is(:hover,:focus-visible):has(.strip-history) small { display:none; }
+#compact .strip-info:is(:hover,:focus-visible) .strip-history { display:flex; }
+.strip.minimal .strip-info { width:100%; }
+@media(max-width:740px) {
+  .day-grid { grid-template-columns:repeat(2,minmax(0,1fr)); gap:8px; }
+  .day-hero { padding:14px; }
+  .cycle { grid-template-columns:1fr 1fr; }
+  #insights .q-row,.day-hero .q-row { flex-wrap:wrap; }
+}

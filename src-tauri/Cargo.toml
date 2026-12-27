@@ -1,6 +1,6 @@
 [package]
 name = "ai-usage-monitor-tauri"
-version = "0.2.3"
+version = "0.3.0"
 description = "Token Dashboard Tauri shell"
 authors = ["Noe Briffa"]
 edition = "2021"
@@ -16,6 +16,7 @@ tauri-plugin-autostart = "2"
 tauri-plugin-global-shortcut = "2"
 tauri-plugin-notification = "2"
 tauri-plugin-single-instance = "2"
+tauri-plugin-updater = "2"
 url = "2"
 
 [target.'cfg(windows)'.dependencies]

@@ -1,7 +1,7 @@
 <!doctype html>
 <html lang="fr">
 <head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="theme-color" content="#f2f0e9"><link rel="icon" type="image/svg+xml" href="/favicon.svg"><title>Token Dashboard</title><link rel="stylesheet" href="/style.css"></head>
-<body data-view="analysis" data-tab="quotas">
+<body data-view="analysis" data-tab="today">
   <aside id="compact" hidden aria-label="Quotas Codex"></aside>
   <header>
     <div class="brand-lockup"><h1><span class="logo" aria-hidden="true"><i></i><i></i><i></i></span>Token Dashboard</h1><p id="status">Suivi local</p></div>
@@ -12,11 +12,16 @@
     </div>
   </header>
   <nav id="views" aria-label="Navigation principale">
-    <button data-tab="quotas" aria-pressed="true">Quotas</button><button data-tab="activity">Activité</button>
+    <button data-tab="today" aria-pressed="true">Aujourd’hui</button><button data-tab="quotas" aria-pressed="false">Quotas</button><button data-tab="activity">Activité</button>
     <button data-tab="conversations">Conversations</button><button data-tab="settings">Réglages</button>
   </nav>
   <main>
-    <section id="limits" aria-label="Quotas Codex"></section>
+    <section id="today" aria-label="Aujourd’hui">
+      <div id="day-quota" aria-live="polite"></div>
+      <div class="q-row day-heading"><h2>Activité du jour</h2><button data-tab="activity">Voir l’activité ↗</button></div>
+      <div id="day-usage" class="day-grid">Chargement…</div>
+    </section>
+    <section hidden id="limits" aria-label="Quotas Codex"></section>
     <div id="shared" hidden>
     <section class="toolbar panel" aria-label="Filtres">
       <div class="filters">
@@ -41,6 +46,7 @@
     </section>
     </div>
     <div id="activity-view" hidden>
+      <section id="insights" class="panel"></section>
       <section class="metrics" id="metrics"></section>
       <section class="panel"><div class="panel-head"><h2 id="daily-title">Tokens par jour</h2><div class="panel-controls"><span id="chart-annotation">Coût API au-dessus</span><select id="chart-granularity" aria-label="Granularité du graphique"><option value="auto">Auto</option><option value="day">Jour</option><option value="week">Semaine</option><option value="month">Mois</option></select><span id="daily-range">7 derniers jours</span></div></div><div id="chart" class="chart"></div><div id="chart-models" aria-label="Modèles du graphique"></div><div id="adtention-earnings" class="adtention-earnings" hidden></div></section>
     <section class="donuts"><div class="segments" id="rank-switch" role="group" aria-label="Répartition"><button data-rank="model" aria-pressed="true">Modèles</button><button data-rank="agent">Agents</button><button data-rank="project">Projets</button></div><article class="panel"><div class="panel-head donut-panel-head"><div class="donut-heading"><h2>Utilisation par modèle</h2><span id="model-limit-summary" class="muted"></span></div><div class="donut-controls"><label for="model-limit">Afficher</label><input id="model-limit" type="number" min="1" max="100" value="5" inputmode="numeric" aria-label="Nombre de modèles à afficher"><span class="muted">modèles</span></div></div><div id="model-donut" class="donut-wrap"></div></article><article class="panel"><div class="panel-head"><h2 id="breakdown-title">Utilisation par agent</h2></div><div id="platform-donut" class="donut-wrap"></div></article><article class="panel"><div class="panel-head donut-panel-head"><div class="donut-heading"><h2>Utilisation par projet</h2><span id="project-limit-summary" class="muted"></span></div><div class="donut-controls"><label for="project-limit">Afficher</label><input id="project-limit" type="number" min="1" max="100" value="4" inputmode="numeric" aria-label="Nombre de projets à afficher"><span class="muted">projets</span></div></div><div id="project-donut" class="donut-wrap"></div></article></section>
@@ -55,7 +61,7 @@
       <div class="conversation-controls">
         <input id="session-search" type="search" aria-label="Rechercher une conversation" placeholder="Titre, projet, sous-agent, identifiant">
         <select id="session-sort" aria-label="Trier les conversations">
-          <option value="tokens">Plus de tokens</option><option value="recent">Plus récentes</option><option value="calls">Plus d’appels</option>
+          <option value="tokens">Plus de tokens</option><option value="cost">Coût API décroissant</option><option value="recent">Plus récentes</option><option value="calls">Plus d’appels</option>
         </select>
         <label><input id="session-children" type="checkbox"> Avec sous-agents</label>
       </div>
@@ -74,10 +80,13 @@
     <div id="settings-view" hidden>
       <section class="panel preferences">
         <h2>Apparence</h2>
+        <label>Abonnement Codex mensuel (USD)<input id="monthly-cost" type="number" min="0" max="100000" step="0.01" placeholder="Facultatif"></label>
         <label>Thème<select id="theme"><option value="system">Système</option><option value="light">Clair</option><option value="dark">Sombre</option></select></label>
         <label>Couleur<span class="accent-choice"><i class="dot"></i><select id="accent"><option value="blue">Bleu</option><option value="orange">Orange</option><option value="violet">Violet</option></select></span></label>
         <div id="windows-prefs" hidden>
           <h2>Windows</h2>
+          <label>Bandeau sur<select id="screens"><option value="all">Tous les écrans</option></select></label>
+          <label>Bandeau minimaliste<input id="minimal" type="checkbox"></label>
           <label>Au lancement<select id="launch"><option value="flyout">Volet compact</option><option value="side">Panneau latéral</option><option value="mini">Mini-widget épinglé</option><option value="strip">Bandeau en bas à gauche</option><option value="analysis">Analyse</option><option value="hidden">Icône seule</option></select></label>
           <label>Démarrer discrètement avec Windows<input id="autostart" type="checkbox"></label>
           <label>Raccourci global du volet<select id="shortcut"><option value="">Désactivé</option><option>Ctrl+Alt+T</option><option>Ctrl+Shift+F12</option><option>Alt+Shift+Q</option></select></label>
@@ -85,6 +94,10 @@
           <p class="muted">Une demande toutes les cinq minutes, même quand la fenêtre est masquée. Les journaux attendent l’ouverture des analyses.</p>
           <label>Notifications à 20, 10 et 5 % restants<input id="alerts" type="checkbox"></label>
           <label>Alerte si le quota risque de s’épuiser avant le renouvellement<input id="predict" type="checkbox"></label>
+          <label>Installer automatiquement au démarrage discret<input id="automatic" type="checkbox"></label>
+          <p class="muted">Au lancement avec Windows, une mise à jour signée peut fermer et relancer l’application.</p>
+          <label>Mises à jour signées<button id="check-release">Vérifier</button></label>
+          <p id="release-status" role="status" class="muted"></p>
           <p id="pref-status" role="status" class="muted"></p>
         </div>
       </section>

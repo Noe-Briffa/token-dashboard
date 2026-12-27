@@ -6,11 +6,11 @@ const shortMoney = (amount) => money.format(amount).replace(/US$/, '').trimEnd()
 let modelColors = new Map();
 let platformColors = new Map();
 let projectColors = new Map();
-const generalProjectRoot = 'c:/users/noebr/documents/opencode';
+const generalProjectRoot = /^[a-z]:\/users\/[^/]+(?:\/documents\/opencode(?:\/.*)?)?$/i;
 const shortProject = (label) => {
   if (!label || label === 'Projet inconnu') return 'Projet inconnu';
   const normalized = String(label).replaceAll('\\', '/').replace(/\/+$/, ''), lower = normalized.toLowerCase();
-  if (lower === 'c:/users/noebr' || lower === generalProjectRoot || lower.startsWith(`${generalProjectRoot}/`)) return 'Général';
+  if (generalProjectRoot.test(lower)) return 'Général';
   const parts = normalized.split('/').filter(Boolean);
   return parts.length ? parts[parts.length - 1] : 'Projet inconnu';
 };
@@ -547,7 +547,7 @@ function forecastLabel(window) {
     <div><span>${label}</span><strong>${value}</strong></div>
     <div><span>Rythme actuel</span><strong>${rate(f.hourly)}</strong></div>
     <div><span>Maximum pour tenir</span><strong>${rate(f.sustainableHourly)}</strong></div>
-    <small>${sample}${comparison?' · '+comparison:''}</small>
+    <small>Confiance ${f.confidence}${f.personalized?' · Horaires habituels':''} · ${sample}${comparison?' · '+comparison:''}</small>
   </div>`;
 }
 function renderSplit(s) {
@@ -640,6 +640,9 @@ function paintConversations() {
     return parentMatches(row) || row.threads?.some((thread) => threadMatches(thread, search));
   });
   const sort = $('#session-sort').value;
+  const priced = conversationRows.filter(r=>!r.missing && r.api_cost>0).map(r=>r.api_cost).sort((a,b)=>a-b);
+  const expensive = priced.length >= 5 ? 3*priced[Math.floor(priced.length/2)] : Infinity;
+  if (sort === 'cost') rows.sort((a,b)=>(b.api_cost||0)-(a.api_cost||0));
   if (sort === 'recent') rows.sort((a, b) => Date.parse(b.lastAt) - Date.parse(a.lastAt));
   if (sort === 'calls') rows.sort((a, b) => b.calls - a.calls);
   sessionPage = Math.max(0, Math.min(sessionPage, Math.ceil(rows.length / pageSize) - 1));
@@ -654,7 +657,7 @@ function paintConversations() {
     const children = threads.filter((thread) => thread.child);
     const n = children.length, share = children.reduce((sum, t) => sum + t.total, 0) * 100 / row.total;
     const label = escape(row.title || `${row.platform === 'codex' ? 'Codex' : 'OpenCode'} · ${row.session.split(':').at(-1).slice(-8)}`);
-    const caption = [row.title ? row.session.slice(-8) : '', n ? `${n} sous-agent${n > 1 ? 's' : ''} · ${share.toLocaleString('fr-FR', { maximumFractionDigits: 1 })} %` : '', row.historical ? 'Historique incomplet' : ''].filter(Boolean).join(' · ');
+    const caption = [!row.missing && row.api_cost>expensive?'Coût élevé (> 3 × médiane)':'',row.title ? row.session.slice(-8) : '', n ? `${n} sous-agent${n > 1 ? 's' : ''} · ${share.toLocaleString('fr-FR', { maximumFractionDigits: 1 })} %` : '', row.historical ? 'Historique incomplet' : ''].filter(Boolean).join(' · ');
     const title = threads.length
       ? `<button class="conversation" data-conversation="${escape(row.session)}" aria-expanded="${expanded}">${label}</button>`
       : label;
@@ -686,7 +689,53 @@ for (const selector of ['#session-search', '#session-children', '#session-sort']
 }
 $('#session-prev').onclick = () => { sessionPage--; paintConversations(); };
 $('#session-next').onclick = () => { sessionPage++; paintConversations(); };
+function renderInsights(data) {
+  const { summary:s, agents, range } = data;
+  const before = s.previous;
+  const delta = (n, old) => old > 0 ? ((n/old-1)*100).toLocaleString('fr-FR',{signDisplay:'exceptZero',maximumFractionDigits:1})+' %' : 'N/D';
+  const sub = agents.find(a=>a.label==='Codex · sous-agent')?.total || 0;
+  const period = range.days.length;
+  const fee = s.monthly !== '' ? Number(s.monthly) * 12 * period / 365 : null;
+  const amount = s.codexApi.amount;
+  const filtered = ['agent','model','project'].some(k=>$('#'+k).value);
+  const net = fee !== null && amount!=null && !filtered && !s.codexApi.missing;
+  const comparison = new Intl.DateTimeFormat('fr-FR',{day:'numeric',month:'short',year:'2-digit',timeZone:'UTC'});
+  const dates = [before.from,before.to].map(d=>comparison.format(new Date(d))).join(' au ');
+  $('#insights').innerHTML = `<div class="q-row"><h2>Évolution</h2><small>Par rapport au ${dates}</small></div>
+    <div class="day-grid">
+      ${metric('Tokens',delta(s.total,before.total),'Période précédente · '+(before.total==null?'N/D':compact.format(before.total)))}
+      ${metric('Coût API',delta(s.api_cost,before.api_cost),'Estimation · tarifs connus')}
+      ${metric('Sous-agents Codex',s.total?(100*sub/s.total).toLocaleString('fr-FR',{maximumFractionDigits:1})+' %':'N/D',compact.format(sub)+' tokens déjà inclus')}
+      ${metric(net?'Écart estimé avec abonnement':'Équivalent API Codex',amount==null?'N/D':shortMoney(net?amount-fee:amount),
+        net?'API moins '+shortMoney(fee)+' au prorata':s.codexApi.missing?'Tarifs incomplets':filtered?'Sélection filtrée':'Abonnement à saisir dans Réglages')}
+    </div>`;
+  if (document.activeElement !== $('#monthly-cost')) $('#monthly-cost').value=s.monthly;
+}
+
+$('#monthly-cost').addEventListener('change',async e=>{
+  const field=e.target;
+  if (!field.reportValidity()) return;
+  try {
+    const response=await fetch('/api/settings',{method:'POST',headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({monthly_usd:field.value===''?'':field.valueAsNumber})});
+    if(!response.ok) throw new Error();
+    $('#status').textContent='Montant enregistré localement';
+  } catch { $('#status').textContent='Montant non enregistré'; }
+});
+
+function renderToday(data) {
+  const minutes = Math.round(data.workedSeconds/60);
+  $('#day-usage').innerHTML = [
+    metric('Temps actif',Math.floor(minutes/60)+' h '+String(minutes%60).padStart(2,'0'),'Estimation sans chevauchement'),
+    metric('Conversations',number.format(data.sessions),'Sous-agents regroupés'),
+    metric('Projets',number.format(data.projects),'Dossiers identifiés'),
+    metric('Tokens',compact.format(data.tokens),'Cache inclus'),
+  ].join('');
+  $('#status').textContent = data.refreshed?'Activité à '+new Date(data.refreshed).toLocaleTimeString('fr-FR'):'Activité locale · '+data.day;
+}
+
 function render(data) {
+  renderInsights(data);
   const s = data.summary, cost = s[$('#cost-mode').value];
   renderFilters(data.options);
   renderSessions(data.conversations ?? data.topSessions, data.summary.sessions);
@@ -755,7 +804,7 @@ let visibilityTimer = 0;
 let skillStatusTimer = 0;
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 async function startRefresh() {
-  const url = $('#platform').value === 'codex' ? '/api/refresh?platform=codex' : '/api/refresh';
+  const url = document.body.dataset.tab!=='today' && $('#platform').value === 'codex' ? '/api/refresh?platform=codex' : '/api/refresh';
   const response = await fetch(url, { method: 'POST' });
   const started = await response.json();
   if (!response.ok) throw new Error(started.error || 'Refresh impossible');
@@ -781,7 +830,7 @@ function paint(data, version) {
   const status = data.refreshing || source?.status === 'idle' ? 'Collecte en cours…' : source?.status === 'not_connected' ? 'Source indisponible · données locales' : `Actualisé à ${new Date(source?.lastRefreshAt || Date.now()).toLocaleTimeString('fr-FR')}`;
   $('#status').textContent = `${status} · ${data.range.start} au ${data.range.end}`;
   clearTimeout(skillStatusTimer);
-  if (data.refreshing && dashboard.active()) skillStatusTimer = setTimeout(() => { if (!refreshPromise && dashboard.active()) load(); }, 1000);
+  if (data.refreshing && dashboard.active() && document.body.dataset.tab!=='settings') skillStatusTimer = setTimeout(() => { if (!refreshPromise && dashboard.active()) load(); }, 1000);
   if ($('#platform').value === 'codex') return;
   fetch('/api/adtention/balance')
     .then((response) => response.ok ? response.json() : null)
@@ -815,14 +864,15 @@ async function load(refresh = false) {
     }
   }
   const version = ++loadVersion;
-  if ($('#from').value && $('#to').value && $('#from').value > $('#to').value) {
+  const today = document.body.dataset.tab==='today';
+  if (!today && $('#from').value && $('#to').value && $('#from').value > $('#to').value) {
     $('#status').textContent = 'La date de début doit précéder la date de fin.';
     return { ok: false, error: new Error($('#status').textContent) };
   }
   if (activityFollowsCurrent) activityWeekStart = currentActivityWeek().start;
   if (agentsFollowCurrent) agentsWeekStart = currentActivityWeek().start;
   try {
-    const dataResponse = await fetch(`/api/data?${filterQuery()}`);
+    const dataResponse = await fetch(today?'/api/today':`/api/data?${filterQuery()}`);
     const data = await dataResponse.json();
     if (!dataResponse.ok) {
       const error = new Error(data.error || 'Données indisponibles');
@@ -830,6 +880,10 @@ async function load(refresh = false) {
       return { ok: false, error };
     }
     if (version !== loadVersion) return { ok: true, superseded: true };
+    if (today) {
+      if (document.body.dataset.tab==='today') renderToday(data);
+      return {ok:true};
+    }
     if (scrolling) pendingData = { data, version };
     else paint(data, version);
     return { ok: true };
@@ -974,7 +1028,8 @@ $('#pricing').addEventListener('submit', async (event) => {
     setTimeout(() => { button.disabled = false; button.textContent = 'Enregistrer prix'; feedback.classList.remove('visible'); }, 1800);
   }
 });
-let assetStamp = 0, localCommit = null;
+let assetStamp = 0, localCommit = null, availableRelease = null;
+const updater = (action,value=null)=>window.__TAURI_INTERNALS__.invoke('desktop',{action,value});
 async function checkVersion() {
   try {
     const info = await (await fetch('/api/version')).json();
@@ -983,19 +1038,58 @@ async function checkVersion() {
     else if (info.stamp !== assetStamp && !pricingDirty) location.reload();
   } catch { /* garde la page telle quelle */ }
 }
-async function checkUpdate() {
+async function checkUpdate(startup=false) {
+  if (window.tdNative) {
+    if (window.tdStrip || $('#check-release').disabled) return;
+    $('#check-release').disabled=true;
+    const label=$('#release-status');
+    label.textContent='Recherche de mise à jour…';
+    try {
+      const release=await updater('check-update');
+      availableRelease=release?.version;
+      if (startup===true && release?.automatic && !dashboard.visible() && !pricingDirty && !refreshPromise) {
+        const status=await (await fetch('/api/refresh/status')).json();
+        if (!status.running && !dashboard.visible() && !refreshPromise) {
+          await updater('install-update',availableRelease);
+          return;
+        }
+      }
+      $('#update').hidden=!availableRelease;
+      if (availableRelease) $('#status').hidden=false;
+      $('#update').textContent='Installer '+availableRelease;
+      label.textContent=availableRelease?'Version '+availableRelease+' disponible':'Version à jour';
+    } catch { label.textContent='Aucun manifeste accessible. Réessaie plus tard.'; }
+    finally { $('#check-release').disabled=false; }
+    return;
+  }
   if (!localCommit) return;
   try {
     const remote = (await (await fetch('https://api.github.com/Noe-Briffa/token-dashboard/commits/main')).json()).sha;
     $('#update').hidden = !remote || remote === localCommit;
   } catch { /* garde l'état actuel du bouton */ }
 }
+$('#check-release').onclick=checkUpdate;
 $('#update').onclick = async () => {
+  if (window.tdNative) {
+    if (!availableRelease || pricingDirty || refreshPromise) {
+      $('#status').textContent='Termine la collecte et enregistre tes tarifs avant la mise à jour.';
+      return;
+    }
+    if (!confirm('Installer la version '+availableRelease+' ? Token Dashboard va se fermer.')) return;
+    $('#update').disabled=true;
+    $('#status').textContent='Téléchargement et vérification de la signature…';
+    try {
+      await updater('install-update',availableRelease);
+      $('#status').textContent='Vérification terminée';
+    } catch { $('#status').textContent='Installation impossible. Version actuelle conservée.'; }
+    finally { $('#update').disabled=false; }
+    return;
+  }
   if (!confirm('Télécharger et installer la nouvelle version du dashboard ?')) return;
   const button = $('#update');
   button.disabled = true; button.textContent = 'Mise à jour…';
   try {
-    const response = await fetch('/api/update', { method: 'POST' });
+    const response = await fetch('/api/update', { method: 'POST', headers:{'X-Dashboard-Update':'1'} });
     const result = await response.json();
     if (!response.ok) throw new Error(result.error || 'Mise à jour impossible');
     location.reload();
@@ -1007,13 +1101,16 @@ watchTips();
 const dashboard = createDashboard({
   forecastLabel,
   onTheme(theme) { themePreference = theme; applyTheme(theme); },
-  onTab() { load().then(requestRefresh); },
+  onTab(key) { load().then(()=>{if(key!=='settings') requestRefresh();}); },
 });
-dashboard.start();
-checkVersion().then(checkUpdate);
-setInterval(checkUpdate, 300000);
+const ready=dashboard.start();
+if (!window.tdStrip) {
+  ready.then(checkVersion).then(()=>checkUpdate(true));
+  setInterval(checkUpdate, window.tdNative ? 21600000 : 300000);
+}
 setInterval(() => {
   if (!dashboard.active()) return;
+  if (document.body.dataset.tab==='settings') return;
   if (document.hidden || scrolling) { refreshQueued = true; return; }
   requestRefresh();
   checkVersion();

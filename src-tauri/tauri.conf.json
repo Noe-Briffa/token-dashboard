@@ -1,7 +1,7 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "Token Dashboard",
-  "version": "0.2.3",
+  "version": "0.3.0",
   "identifier": "com.noebr.aiusagemonitor.tauri",
   "build": {
     "frontendDist": "../public",
@@ -10,6 +10,14 @@
   "app": {
     "security": {
       "csp": null
+    }
+  },
+  "plugins": {
+    "updater": {
+      "requireSignedVersion": true,
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDU1NzYyQzk4NDA5RjRBNEQKUldSTlNwOUFtQ3gyVlV4L2xZb2pxVnYvME8yR0hqM3RJNE8yUjVlamZORzhMSWFUcWRUL2sweEEK",
+      "endpoints": ["https://github.com/Noe-Briffa/token-dashboard/releases/latest/download/latest.json"],
+      "windows": { "installMode": "passive" }
     }
   },
   "bundle": {

@@ -83,6 +83,9 @@ struct Preferences {
     monitor: bool,
     alerts: bool,
     predict: bool,
+    automatic: bool,
+    minimal: bool,
+    screens: String,
     theme: String,
     accent: String,
     pinned: Option<(i32, i32)>,
@@ -95,6 +98,9 @@ impl Default for Preferences {
             monitor: false,
             alerts: false,
             predict: false,
+            automatic: false,
+            minimal: false,
+            screens: "all".into(),
             theme: "system".into(),
             accent: "blue".into(),
             pinned: None,
@@ -211,7 +217,8 @@ fn align_strip(
     let area = monitor.work_area();
     let scale = monitor.scale_factor();
     let px = |v: f64| (v * scale).round() as i32;
-    let mut width = px(286.).min(area.size.width as i32);
+    let minimal = window.state::<Desktop>().prefs.lock().unwrap().minimal;
+    let mut width = px(if minimal { 184. } else { 286. }).min(area.size.width as i32);
     let left = area.position.x;
     let bottom = area.position.y + area.size.height as i32;
     let mut pos = (left + px(8.), bottom - px(64.), px(56.));
@@ -252,7 +259,9 @@ fn align_strip(
                     let half = primary.size().width as f64 / primary.scale_factor() / 2.;
                     left + px(margin).min((r.right - r.left) / 2 - px(half - margin))
                 };
-                if let Some(x) = strip_slot(left, limit, scale, px(250.)) {
+                if let Some(x) =
+                    strip_slot(left, limit, scale, px(if minimal { 184. } else { 250. }))
+                {
                     width = width.min(limit - x - px(8.));
                     pos = (x, r.top + (r.bottom - r.top - px(48.)) / 2, px(48.));
                     docked = true;
@@ -262,14 +271,15 @@ fn align_strip(
     }
     let size = PhysicalSize::new(width as u32, pos.2 as u32);
     let point = PhysicalPosition::new(pos.0, pos.1);
-    let changed = window.inner_size()? != size || window.outer_position()? != point;
-    if window.inner_size()? != size {
+    let resize = window.inner_size()? != size;
+    let reposition = window.outer_position()? != point;
+    if resize {
         window.set_size(size)?;
     }
-    if window.outer_position()? != point {
+    if reposition {
         window.set_position(point)?;
     }
-    if !window.is_visible()? || changed {
+    if !window.is_visible()? || resize || reposition {
         let _ = window.eval(format!(
             "document.documentElement.classList.toggle('docked',{docked})"
         ));
@@ -325,11 +335,11 @@ fn watch_strip(window: WebviewWindow, url: url::Url) {
         let mut strips = vec![window];
         let Ok(handle) = strips[0].hwnd() else { return };
         unsafe {
-            let timer = SetTimer(std::ptr::null_mut(), 0, 250, None);
+            let timer = SetTimer(std::ptr::null_mut(), 0, 500, None);
             let mut msg = std::mem::zeroed();
             while IsWindow(handle.0) != 0 {
                 if !app.state::<Desktop>().strip_visible.load(Ordering::SeqCst) {
-                    thread::sleep(std::time::Duration::from_millis(150));
+                    thread::sleep(std::time::Duration::from_millis(300));
                     continue;
                 }
                 let hooks = [EVENT_SYSTEM_FOREGROUND, EVENT_OBJECT_REORDER].map(|event| {
@@ -363,6 +373,10 @@ fn watch_strip(window: WebviewWindow, url: url::Url) {
                             m.position().y,
                         )
                     });
+                    let selection = app.state::<Desktop>().prefs.lock().unwrap().screens.clone();
+                    if let Ok(index) = selection.parse::<usize>() {
+                        monitors = monitors.into_iter().nth(index).into_iter().collect();
+                    }
                     while strips.len() < monitors.len() {
                         let Ok(extra) = build_strip(&app, &url, &format!("strip-{}", strips.len()))
                         else {
@@ -371,6 +385,11 @@ fn watch_strip(window: WebviewWindow, url: url::Url) {
                         strips.push(extra);
                     }
                     let mut slots = Vec::new();
+                    while strips.len() > monitors.len().max(1) {
+                        if let Some(extra) = strips.pop() {
+                            let _ = extra.destroy();
+                        }
+                    }
                     for (i, strip) in strips.iter().enumerate() {
                         let Ok(h) = strip.hwnd() else { continue };
                         let visible = monitors
@@ -394,6 +413,11 @@ fn watch_strip(window: WebviewWindow, url: url::Url) {
                     STRIPS.with(|s| s.replace(slots));
                 }
                 STRIPS.with(|s| s.borrow_mut().clear());
+                while strips.len() > 1 {
+                    if let Some(extra) = strips.pop() {
+                        let _ = extra.destroy();
+                    }
+                }
                 for hook in hooks {
                     if !hook.is_null() {
                         UnhookWinEvent(hook);
@@ -545,7 +569,7 @@ fn show_mode(app: &AppHandle, mode: &str) -> Result<(), String> {
     remember_widget(&window);
     let previous = std::mem::replace(&mut *state.mode.lock().unwrap(), mode.into());
     let result = (|| -> tauri::Result<()> {
-        if mode != "hidden" && previous != mode {
+        if mode != "hidden" && (previous != mode || mode == "side") {
             place(&window, mode)?;
         }
         window.eval(format!("window.tdShow?.('{mode}')"))?;
@@ -647,6 +671,11 @@ fn change_preference(app: &AppHandle, key: &str, v: Value) -> Result<(), String>
         }
         "theme" if matches!(value, "system" | "light" | "dark") => prefs.theme = value.into(),
         "accent" if matches!(value, "blue" | "orange" | "violet") => prefs.accent = value.into(),
+        "automatic" => prefs.automatic = flag()?,
+        "minimal" => prefs.minimal = flag()?,
+        "screens" if value == "all" || value.parse::<usize>().is_ok_and(|i| i < 64) => {
+            prefs.screens = value.into()
+        }
         "monitor" => prefs.monitor = flag()?,
         "alerts" => prefs.alerts = flag()?,
         "predict" => prefs.predict = flag()?,
@@ -708,13 +737,52 @@ async fn desktop(window: WebviewWindow, action: String, value: Value) -> Result<
                 return Ok(json!({"prefs":state.prefs.lock().unwrap().clone(),"mode":mode}));
             }
             ("show", "hidden") => set_strip(app, false)?,
-            ("show", "side") => show_mode(app, "side")?,
+            ("show", "side") => {
+                let p = window.outer_position().map_err(|e| e.to_string())?;
+                *state.anchor.lock().unwrap() = Some((p.x + 1, p.y + 1));
+                show_mode(app, "side")?;
+            }
             ("tooltip", _) | ("alert", _) => {}
             _ => return Err("Commande du bandeau inconnue".into()),
         }
         return Ok(Value::Null);
     }
     match action.as_str() {
+        "screens" => {
+            return Ok(json!(app
+                .available_monitors()
+                .map_err(|e| e.to_string())?
+                .len()))
+        }
+        "check-update" | "install-update" => {
+            use tauri_plugin_updater::UpdaterExt;
+            let owner = app.clone();
+            let updater = app
+                .updater_builder()
+                .timeout(std::time::Duration::from_secs(90))
+                .on_before_exit(move || stop_server(&owner))
+                .build()
+                .map_err(|e| e.to_string())?;
+            let Some(update) = updater.check().await.map_err(|e| e.to_string())? else {
+                return Ok(Value::Null);
+            };
+            let expected = format!("https://github.com/Noe-Briffa/token-dashboard/releases/download/v{}/Token-Dashboard-Windows-x64.exe",update.version);
+            if update.download_url.as_str() != expected {
+                return Err("Source de mise à jour inattendue".into());
+            }
+            if action == "install-update" {
+                if text != update.version {
+                    return Err("Version modifiée, relancez la vérification".into());
+                }
+                update
+                    .download_and_install(|_, _| {}, || {})
+                    .await
+                    .map_err(|e| e.to_string())?;
+            }
+            return Ok(
+                json!({"version":update.version, "automatic":state.prefs.lock().unwrap().automatic && std::env::args().any(|a| a == "--hidden")}),
+            );
+        }
         "ready" => {
             let mode = state.mode.lock().unwrap().clone();
             let prefs = state.prefs.lock().unwrap().clone();
@@ -742,9 +810,10 @@ async fn desktop(window: WebviewWindow, action: String, value: Value) -> Result<
             {
                 let prefs = state.prefs.lock().unwrap().clone();
                 let _ = strip.eval(format!(
-                    "window.tdStyle?.({},{})",
+                    "window.tdStyle?.({},{},{})",
                     json!(prefs.theme),
-                    json!(prefs.accent)
+                    json!(prefs.accent),
+                    prefs.minimal
                 ));
             }
         }
@@ -864,6 +933,7 @@ fn main() {
                 .build(),
         )
         .plugin(tauri_plugin_notification::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(
             tauri_plugin_global_shortcut::Builder::new()
                 .with_handler(|app, _, event| {
