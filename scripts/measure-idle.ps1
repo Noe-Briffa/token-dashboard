@@ -28,14 +28,15 @@ $memory=for($i=0;$i -le $Seconds;$i++){
         elseif($i){$changes++}
     }
     if(!$current.ContainsKey($root.Id)){throw 'Compteurs du processus principal indisponibles.'}
-    if(!$i){$start=$clock.Elapsed.TotalSeconds}
+    # L'initialisation des compteurs Windows peut prendre plusieurs secondes.
+    if(!$i){$clock.Restart()}
     else {
         $changes+=@($previous.Keys | Where-Object { !$current.ContainsKey($_) }).Count
         [pscustomobject]@{Private=$private/1MB; Resident=$resident/1MB}
     }
     $previous=$current
 }
-$elapsed=$clock.Elapsed.TotalSeconds-$start
+$elapsed=$clock.Elapsed.TotalSeconds
 [pscustomobject]@{
     Version=$root.ProductVersion
     ProcessCount=$ids.Count

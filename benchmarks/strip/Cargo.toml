@@ -1,0 +1,13 @@
+[package]
+name = "td-strip-bench"
+version = "0.4.2"
+edition = "2024"
+publish = false
+
+[dependencies]
+rune = { path = "../../release/rune-source/crates/rune", default-features = false, features = ["cpu-boot", "embedded-sans"] }
+windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_UI_WindowsAndMessaging", "Win32_UI_HiDpi", "Win32_System_LibraryLoader"] }
+
+[profile.release]
+opt-level = "s"
+strip = "symbols"
