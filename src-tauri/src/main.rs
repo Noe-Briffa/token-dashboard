@@ -271,20 +271,50 @@ fn align_strip(
     }
     let size = PhysicalSize::new(width as u32, pos.2 as u32);
     let point = PhysicalPosition::new(pos.0, pos.1);
-    let resize = window.inner_size()? != size;
-    let reposition = window.outer_position()? != point;
+    // Une lecture native suffit pour le bandeau sans bordure, même à DPI mixtes.
+    #[cfg(windows)]
+    let (resize, reposition, visible) = unsafe {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{GetWindowRect, IsWindowVisible};
+        let hwnd = window.hwnd()?.0;
+        let mut r = std::mem::zeroed();
+        if GetWindowRect(hwnd, &mut r) == 0 {
+            return Ok(false);
+        }
+        (
+            r.right - r.left != width || r.bottom - r.top != pos.2,
+            r.left != point.x || r.top != point.y,
+            IsWindowVisible(hwnd) != 0,
+        )
+    };
+    #[cfg(not(windows))]
+    let (resize, reposition, visible) = (
+        window.inner_size()? != size,
+        window.outer_position()? != point,
+        window.is_visible()?,
+    );
     if resize {
         window.set_size(size)?;
     }
     if reposition {
         window.set_position(point)?;
     }
-    if !window.is_visible()? || resize || reposition {
+    if !visible || resize || reposition {
         let _ = window.eval(format!(
             "document.documentElement.classList.toggle('docked',{docked})"
         ));
     }
     Ok(true)
+}
+
+// En cas de débranchement, garder le choix enregistré pour le retour de l’écran.
+fn select_screens<T>(mut monitors: Vec<T>, selection: &str) -> Vec<T> {
+    if let Ok(index) = selection.parse::<usize>() {
+        if index < monitors.len() {
+            monitors.swap(0, index);
+        }
+        monitors.truncate(1);
+    }
+    monitors
 }
 
 #[cfg(windows)]
@@ -366,6 +396,9 @@ fn watch_strip(window: WebviewWindow, url: url::Url) {
                     else {
                         continue;
                     };
+                    if monitors.is_empty() {
+                        continue;
+                    }
                     monitors.sort_by_key(|m| {
                         (
                             m.position() != primary.position(),
@@ -374,9 +407,7 @@ fn watch_strip(window: WebviewWindow, url: url::Url) {
                         )
                     });
                     let selection = app.state::<Desktop>().prefs.lock().unwrap().screens.clone();
-                    if let Ok(index) = selection.parse::<usize>() {
-                        monitors = monitors.into_iter().nth(index).into_iter().collect();
-                    }
+                    let monitors = select_screens(monitors, &selection);
                     while strips.len() < monitors.len() {
                         let Ok(extra) = build_strip(&app, &url, &format!("strip-{}", strips.len()))
                         else {
@@ -711,6 +742,10 @@ fn change_preference(app: &AppHandle, key: &str, v: Value) -> Result<(), String>
     Ok(())
 }
 
+fn release_url(version: &str) -> String {
+    format!("https://github.com/Noe-Briffa/token-dashboard/releases/download/v{version}/Token-Dashboard-Windows-x64.exe")
+}
+
 #[tauri::command]
 async fn desktop(window: WebviewWindow, action: String, value: Value) -> Result<Value, String> {
     let app = window.app_handle();
@@ -766,7 +801,7 @@ async fn desktop(window: WebviewWindow, action: String, value: Value) -> Result<
             let Some(update) = updater.check().await.map_err(|e| e.to_string())? else {
                 return Ok(Value::Null);
             };
-            let expected = format!("https://github.com/Noe-Briffa/token-dashboard/releases/download/v{}/Token-Dashboard-Windows-x64.exe",update.version);
+            let expected = release_url(&update.version);
             if update.download_url.as_str() != expected {
                 return Err("Source de mise à jour inattendue".into());
             }
@@ -1031,6 +1066,51 @@ fn main() {
                 }
             }
         });
+}
+
+#[test]
+fn disconnected_screen_uses_primary_until_reconnected() {
+    assert_eq!(select_screens(vec![1, 2], "all"), vec![1, 2]);
+    assert_eq!(select_screens(vec![1, 2], "1"), vec![2]);
+    assert_eq!(select_screens(vec![1], "1"), vec![1]);
+    assert_eq!(select_screens(vec![1, 2], "1"), vec![2]);
+    assert!(select_screens(Vec::<u8>::new(), "1").is_empty());
+}
+
+#[cfg(all(test, windows, target_arch = "x86_64"))]
+#[test]
+#[ignore = "Télécharge la release GitHub signée sans exécuter l’installateur"]
+fn live_signed_update() {
+    use tauri_plugin_updater::UpdaterExt;
+    let mut context = tauri::generate_context!();
+    context.package_info_mut().version = "0.3.0".parse().unwrap();
+    let app = tauri::Builder::default()
+        .any_thread()
+        .plugin(tauri_plugin_updater::Builder::new().build())
+        .build(context)
+        .unwrap();
+    tauri::async_runtime::block_on(async {
+        let updater = app
+            .updater_builder()
+            .timeout(std::time::Duration::from_secs(90))
+            .build()
+            .unwrap();
+        let update = updater
+            .check()
+            .await
+            .unwrap()
+            .expect("Release supérieure à 0.3.0");
+        assert_eq!(update.download_url.as_str(), release_url(&update.version));
+        let bytes = update.download(|_, _| {}, || {}).await.unwrap();
+        update.verify(&bytes).unwrap();
+        assert!(bytes.starts_with(b"MZ"));
+        println!(
+            "{} vers {} : {} octets vérifiés",
+            update.current_version,
+            update.version,
+            bytes.len()
+        );
+    });
 }
 
 #[test]

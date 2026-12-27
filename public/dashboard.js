@@ -268,11 +268,16 @@ export function createDashboard({ forecastLabel, onTab, onTheme }) {
       historyError=false;
     } catch {historyError=true;}
   }
+  const resetDue = now => [limits.primary,limits.secondary].some(item => {
+    const reset=Date.parse(item?.resetsAt);
+    return reset<=now && reset>lastCheck;
+  });
   async function refreshLimits(force=false) {
     if (pending) return pending;
     if (force) lastHistory = 0;
     const now = Date.now();
-    if (!force && now-lastCheck < 60000) {return {ok:limits.status==='connected'};}
+    const retry = ['network','service'].includes(limits.status);
+    if (!force && !resetDue(now) && now>=lastCheck && now-lastCheck < (retry?30000:60000)) {return {ok:limits.status==='connected'};}
     pending = (async()=>{
       try {
         const response = await fetch('/api/limits'+(force?'?force=1':''));
@@ -314,6 +319,7 @@ export function createDashboard({ forecastLabel, onTab, onTheme }) {
 
   function setTab(key) {
     tab=key;
+    if (key==='settings') syncScreens().catch(problem);
     document.body.dataset.tab=key;
     for (const b of document.querySelectorAll('#views button')) b.setAttribute('aria-pressed',String(b.dataset.tab===key));
     $('#shared').hidden=!['activity','conversations'].includes(key);
@@ -415,6 +421,18 @@ export function createDashboard({ forecastLabel, onTab, onTheme }) {
     applyAccent(accent.value);
     if (!native) try { localStorage.setItem('usage-monitor-accent', accent.value); } catch {}
   });
+  async function syncScreens() {
+    if (!native || window.tdStrip) return;
+    const count = await invoke('screens');
+    const select = $('#screens');
+    const selected = prefs.screens || 'all';
+    if (select.dataset.count === String(count) && select.value === selected) return;
+    select.replaceChildren(new Option('Tous les écrans','all'));
+    for (let i=0;i<count;i++) select.add(new Option(i?'Écran '+(i+1):'Écran principal',String(i)));
+    if (selected !== 'all' && Number(selected)>=count) select.add(new Option('Écran déconnecté · repli sur le principal',selected));
+    select.value = selected;
+    select.dataset.count = String(count);
+  }
   async function start(){
     if(native){
       try {
@@ -433,9 +451,7 @@ export function createDashboard({ forecastLabel, onTab, onTheme }) {
           return;
         }
         $('#windows-prefs').hidden=false;
-        const count = await invoke('screens');
-        for (let i=0;i<count;i++) $('#screens').add(new Option(i?'Écran '+(i+1):'Écran principal',String(i)));
-        if (prefs.screens !== 'all' && Number(prefs.screens)>=count) $('#screens').add(new Option('Écran déconnecté',prefs.screens));
+        await syncScreens().catch(problem);
         for(const el of document.querySelectorAll('#windows-prefs input,#windows-prefs select,#theme,#accent')){
           const key=el.id,field=el.type==='checkbox'?'checked':'value';
           el[field]=prefs[key];
@@ -471,11 +487,22 @@ export function createDashboard({ forecastLabel, onTab, onTheme }) {
     } else display('analysis');
     started=true;
   }
-  setInterval(()=>{
-    if(!started)return;
-    if(mode==='hidden'||document.hidden){
-      if(prefs.monitor && Date.now()-lastCheck>=300000 && !['auth_expired','not_connected','not_applicable'].includes(limits.status))refreshLimits();
-    } else if (!window.tdStrip || Date.now()-lastCheck>=300000) refreshLimits();
-  },30000);
+  let lastTick = Date.now();
+  function tick() {
+    if (!started) return;
+    const now = Date.now(), age = now-lastCheck;
+    const resumed = now-lastTick>90000 || now<lastTick;
+    lastTick = now;
+    const hidden = mode==='hidden' || document.hidden;
+    if (mode==='analysis' && tab==='settings' && !hidden) syncScreens().catch(problem);
+    if (hidden && (!prefs.monitor || ['auth_expired','not_connected','not_applicable'].includes(limits.status))) return;
+    const retry = limits.status==='network' || limits.status==='service';
+    if (resumed || retry || age>=300000 || (!hidden && !window.tdStrip) || resetDue(now)) {
+      refreshLimits();
+    }
+  }
+  setInterval(tick,30000);
+  window.addEventListener('online',tick);
+  window.addEventListener('pageshow',tick);
   return { start, setTab, refreshLimits, active:()=>mode==='analysis' && tab!=='quotas', visible:()=>mode!=='hidden' };
 }

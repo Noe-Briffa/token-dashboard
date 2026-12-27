@@ -173,6 +173,12 @@ const integer = (value) => Number.isFinite(Number(value)) ? Number(value) : 0;
 const timestampMs = (value) => Number.isNaN(Date.parse(value || '')) ? null : Date.parse(value);
 const parisHour = new Intl.DateTimeFormat('en-GB', { timeZone: 'Europe/Paris', hour: '2-digit', hourCycle: 'h23' });
 const codexCaches = new WeakMap();
+// Évite de désérialiser la projection et de recompter les sessions sans changement.
+// Les compteurs SQLite couvrent les écritures locales et les autres connexions.
+const lastScan = new WeakMap();
+function revision(db) {
+  return db.prepare("SELECT total_changes() || ':' || data_version rev FROM pragma_data_version").get().rev;
+}
 
 const openCodeCaches = new WeakMap();
 const openCodeSkillCaches = new WeakMap();
@@ -517,6 +523,13 @@ export async function collectCodexAsync(db, { root = defaultCodexRoot() } = {}) 
     if (!files.length) return { imported: 0, source: root, platform: 'codex', status: 'not_connected', filesRead: 0, filesReused: 0 };
     // Conserver les signatures prises AVANT la lecture. Un ajout pendant la collecte sera relu.
     const signatures = new Map(files.map((file) => [file, statSignature(file)]));
+    const cache = lastScan.get(db);
+    const unchanged = sourceSessions => ({ source: root, platform: 'codex', filesRead: 0,
+      filesReused: files.length, imported: 0, skipped: true, sourceSessions });
+    if (cache?.root === root && cache.signatures.size === files.length &&
+        files.every(file => cache.signatures.get(file) === signatures.get(file)) && cache.rev === revision(db)) {
+      return unchanged(cache.sourceSessions);
+    }
     const saved = db.prepare("SELECT value FROM app_settings WHERE key='codex_projection_v3'").get();
     let previous = new Map();
     try { if (saved) previous = new Map(JSON.parse(saved.value)); } catch { /* Cache invalide, reconstruction complète. */ }
@@ -526,10 +539,14 @@ export async function collectCodexAsync(db, { root = defaultCodexRoot() } = {}) 
       && changed.join(' ').length < 24000;
     const sourceCount = () => new Set(db.prepare("SELECT id FROM sessions WHERE platform='codex'").all()
       .map((row) => row.id.split(/[~:]/, 1)[0])).size;
+    const rememberCount = () => {
+      const sourceSessions = sourceCount();
+      lastScan.set(db, { root, signatures, sourceSessions, rev:revision(db) });
+      return sourceSessions;
+    };
+    if (!changed.length && !removed.length) return unchanged(rememberCount());
     const reused = files.filter((file) => previous.get(file)?.signature === signatures.get(file))
       .map((file) => [file, previous.get(file).boundary]);
-    if (!changed.length && !removed.length) return { source: root, platform: 'codex', filesRead: 0,
-      filesReused: files.length, imported: 0, skipped: true, sourceSessions: sourceCount() };
     const payload = incremental
       ? await runIsolatedCollectorAsync('codex-files', root, 600000, changed, reused)
       : await runIsolatedCollectorAsync('codex', root, 600000);
@@ -547,7 +564,7 @@ export async function collectCodexAsync(db, { root = defaultCodexRoot() } = {}) 
       const projection = payload.boundaries.map(([file, boundary]) => [file, { signature: signatures.get(file), boundary }]);
       db.prepare("INSERT OR REPLACE INTO app_settings (key,value) VALUES ('codex_projection_v3',?)").run(JSON.stringify(projection));
       db.exec('COMMIT');
-      return { ...result, imported, sourceSessions: sourceCount() };
+      return { ...result, imported, sourceSessions: rememberCount() };
     } catch (error) { db.exec('ROLLBACK'); throw error; }
   } catch (error) {
     return { imported: 0, source: root, platform: 'codex', status: 'not_connected', error: error.message };
@@ -668,7 +685,10 @@ let lastGoodLimits = null; // dernier succès, réaffiché en grisé en cas d'é
 export async function collectCodexLimits({ authFile = defaultCodexAuth(), cacheMs = 300000, fetchImpl = fetch, now = Date.now() } = {}) {
   if (limitsCache) {
     const failureTtl = limitsCache.data.status === 'connected' ? cacheMs : Math.min(cacheMs, 30000);
-    if (now - limitsCache.at < failureTtl) return limitsCache.data;
+    const freshCycle = [limitsCache.data.primary,limitsCache.data.secondary]
+      .every(item => !item?.resetsAt || Date.parse(item.resetsAt) > now);
+    if (now >= limitsCache.at && now - limitsCache.at < failureTtl &&
+        (limitsCache.data.status !== 'connected' || freshCycle)) return limitsCache.data;
   }
   const fail = (status, reason = null) => {
     const data = { status, reason, plan: lastGoodLimits?.plan || null, primary: lastGoodLimits?.primary || null, secondary: lastGoodLimits?.secondary || null, fetchedAt: lastGoodLimits?.fetchedAt || null };

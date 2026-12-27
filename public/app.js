@@ -795,6 +795,8 @@ function render(data) {
 }
 let loadVersion = 0;
 let refreshPromise = null;
+const lastScan = {codex:0, all:0};
+const scanScope = () => document.body.dataset.tab!=='today' && $('#platform').value==='codex' ? 'codex' : 'all';
 let manualRefreshPromise = null;
 let scrolling = false;
 let pendingData = null;
@@ -804,7 +806,8 @@ let visibilityTimer = 0;
 let skillStatusTimer = 0;
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 async function startRefresh() {
-  const url = document.body.dataset.tab!=='today' && $('#platform').value === 'codex' ? '/api/refresh?platform=codex' : '/api/refresh';
+  const scope = scanScope();
+  const url = scope==='codex' ? '/api/refresh?platform=codex' : '/api/refresh';
   const response = await fetch(url, { method: 'POST' });
   const started = await response.json();
   if (!response.ok) throw new Error(started.error || 'Refresh impossible');
@@ -815,6 +818,10 @@ async function startRefresh() {
     if (!statusResponse.ok) throw new Error(status.error || 'Statut du refresh indisponible');
     if (!status.running) {
       if (status.error) throw new Error(status.error);
+      if (status.result?.codex && !status.result.codex.error) {
+        lastScan.codex=Date.now();
+        if (scope==='all' && status.result.opencode && !status.result.opencode.error) lastScan.all=lastScan.codex;
+      }
       return status.result;
     }
     await sleep(250);
@@ -844,10 +851,12 @@ function flushPendingData() {
   paint(data, version);
 }
 function requestRefresh() {
-  if (!dashboard.active()) return;
+  if (!dashboard.active() || document.body.dataset.tab==='settings') return;
   if (manualRefreshPromise) { refreshQueued = true; return; }
   if (document.hidden || scrolling) { refreshQueued = true; return; }
   refreshQueued = false;
+  const age = Date.now()-lastScan[scanScope()];
+  if (age >= 0 && age < 30000) return;
   load(true);
 }
 async function load(refresh = false) {
@@ -1040,17 +1049,27 @@ async function checkVersion() {
 }
 async function checkUpdate(startup=false) {
   if (window.tdNative) {
-    if (window.tdStrip || $('#check-release').disabled) return;
+    if (window.tdStrip || $('#check-release').disabled || $('#update').disabled) return;
     $('#check-release').disabled=true;
     const label=$('#release-status');
     label.textContent='Recherche de mise à jour…';
+    $('#update').hidden=true;
+    availableRelease=null;
     try {
       const release=await updater('check-update');
       availableRelease=release?.version;
       if (startup===true && release?.automatic && !dashboard.visible() && !pricingDirty && !refreshPromise) {
         const status=await (await fetch('/api/refresh/status')).json();
-        if (!status.running && !dashboard.visible() && !refreshPromise) {
-          await updater('install-update',availableRelease);
+        if (status.running===false && !dashboard.visible() && !refreshPromise && !pricingDirty) {
+          label.textContent='Vérification de la mise à jour signée…';
+          try {
+            await updater('install-update',availableRelease);
+            label.textContent='Vérification terminée';
+          } catch {
+            label.textContent='Installation automatique interrompue. Réessaie manuellement.';
+            $('#update').textContent='Installer '+availableRelease;
+            $('#update').hidden=false;
+          }
           return;
         }
       }
@@ -1071,6 +1090,7 @@ async function checkUpdate(startup=false) {
 $('#check-release').onclick=checkUpdate;
 $('#update').onclick = async () => {
   if (window.tdNative) {
+    if ($('#check-release').disabled) return;
     if (!availableRelease || pricingDirty || refreshPromise) {
       $('#status').textContent='Termine la collecte et enregistre tes tarifs avant la mise à jour.';
       return;

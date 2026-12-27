@@ -598,6 +598,41 @@ test('decodes multibyte characters split across read blocks', () => {
   db.close(); fs.rmSync(directory, { recursive: true, force: true });
 });
 
+test('unchanged Codex scans skip parsing but notice invalidation from another connection', async t => {
+  const directory = temp(), {root} = twoFileRoot(directory);
+  const filename=path.join(directory,'usage.sqlite');
+  const db=openDatabase(filename), other=new DatabaseSync(filename);
+  t.after(()=>{other.close(); db.close(); fs.rmSync(directory,{recursive:true,force:true});});
+  await collectCodexAsync(db,{root});
+  const cached=await collectCodexAsync(db,{root});
+  assert.equal(cached.skipped,true);
+  assert.equal(cached.sourceSessions,2);
+  assert.equal(cached.filesRead,0);
+  other.exec("DELETE FROM app_settings WHERE key='codex_projection_v3'");
+  assert.equal((await collectCodexAsync(db,{root})).filesRead,2);
+  db.exec("DELETE FROM app_settings WHERE key='codex_projection_v3'");
+  assert.equal((await collectCodexAsync(db,{root})).filesRead,2);
+});
+
+test('quota cache expires at reset and recovers after a clock rollback', async t => {
+  const directory=temp(), authFile=path.join(directory,'auth.json');
+  t.after(()=>fs.rmSync(directory,{recursive:true,force:true}));
+  fs.writeFileSync(authFile,JSON.stringify({auth_mode:'chatgpt',tokens:{access_token:'fixture'}}));
+  const now=Date.parse('2026-03-10T00:00:00Z');
+  let count=0;
+  const fetchImpl=async()=>({ok:true,status:200,json:async()=>({rate_limit:{
+    primary_window:{used_percent:++count,reset_at:now/1000+60*count}
+  }})});
+  const read=(offset,cacheMs)=>collectCodexLimits({authFile,now:now+offset,fetchImpl,cacheMs});
+  await read(0,0);
+  await read(59000);
+  assert.equal(count,1);
+  await read(60000);
+  assert.equal(count,2);
+  await read(-1000);
+  assert.equal(count,3);
+});
+
 test('reports filesRead and filesReused across incremental runs', async () => {
   const directory = temp(), { root, fileA } = twoFileRoot(directory);
   const db = openDatabase(path.join(directory, 'usage.sqlite'));
