@@ -1,6 +1,6 @@
 [package]
 name = "ai-usage-monitor-tauri"
-version = "0.1.15"
+version = "0.2.0"
 description = "Token Dashboard Tauri shell"
 authors = ["Noe Briffa"]
 edition = "2021"
@@ -9,5 +9,11 @@ edition = "2021"
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1"
 tauri = { version = "2", features = ["tray-icon"] }
+tauri-plugin-autostart = "2"
+tauri-plugin-global-shortcut = "2"
+tauri-plugin-notification = "2"
+tauri-plugin-single-instance = "2"
 url = "2"

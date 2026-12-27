@@ -321,7 +321,7 @@ export function data(query) {
   activityQuery.set('from', activityRange.start); activityQuery.set('to', activityRange.end);
   const activityFilters = filters(activityQuery), activityBase = selectBase(activityFilters.where);
   const summary = db.prepare(`SELECT ${sessionCount} sessions, COALESCE(SUM(s.model_calls),0) calls, COALESCE(SUM(CASE WHEN s.platform='codex' AND s.model_calls=0 THEN ${tokenTotal} ELSE 0 END),0) historical_tokens, COALESCE(SUM(s.input_tokens),0) input, COALESCE(SUM(s.cached_input_tokens),0) cached, COALESCE(SUM(s.output_tokens),0) output, COALESCE(SUM(s.reasoning_tokens),0) reasoning, COALESCE(SUM(${tokenTotal}),0) total, COALESCE(SUM(CASE WHEN s.platform='codex' THEN s.input_tokens END),0) codex_input, COALESCE(SUM(CASE WHEN s.platform='codex' THEN s.cached_input_tokens END),0) codex_cached, COALESCE(SUM(CASE WHEN s.platform='codex' THEN s.output_tokens END),0) codex_output, COALESCE(SUM(CASE WHEN s.platform='codex' THEN s.reasoning_tokens END),0) codex_reasoning, COALESCE(SUM(CASE WHEN s.platform='opencode' THEN s.input_tokens END),0) opencode_input, COALESCE(SUM(CASE WHEN s.platform='opencode' THEN s.cached_input_tokens END),0) opencode_cached, COALESCE(SUM(s.cached_input_tokens * (1 + s.long_context) * (COALESCE(p.input_usd_per_million,0) - COALESCE(p.cached_input_usd_per_million,0)) / 1000000.0),0) cache_saved, SUM(${price.api}) api_cost, SUM(${price.paid}) paid_cost, SUM(${price.part.input}) input_api_cost, SUM(${price.part.cached}) cached_api_cost, SUM(${price.part.output}) output_api_cost, SUM(${price.part.reasoning}) reasoning_api_cost, SUM(${price.paidPart(price.part.input)}) input_paid_cost, SUM(${price.paidPart(price.part.cached)}) cached_paid_cost, SUM(${price.paidPart(price.part.output)}) output_paid_cost, SUM(${price.paidPart(price.part.reasoning)}) reasoning_paid_cost, COALESCE(SUM(CASE WHEN ${missingPriceCond} THEN ${tokenTotal} ELSE 0 END),0) missing_price_tokens, COUNT(DISTINCT CASE WHEN ${missingPriceCond} THEN s.platform || '__' || COALESCE(s.model,'') END) missing_price_models ${base}`).get(...params);
-  const dailyRows = db.prepare(`SELECT paris_day(s.started_at) day, COALESCE(s.model,'Modèle inconnu') model, SUM(${tokenTotal}) total, SUM(CASE WHEN ${missingPriceCond} THEN ${tokenTotal} ELSE 0 END) missing, SUM(${price.api}) api_cost, SUM(${price.paid}) paid_cost ${base} GROUP BY day, s.model`).all(...params);
+  const dailyRows = db.prepare(`SELECT paris_day(s.started_at) day, COALESCE(s.model,'Modèle inconnu') model, SUM(${tokenTotal}) total, SUM(s.cached_input_tokens) cache_tokens, SUM(CASE WHEN ${missingPriceCond} THEN ${tokenTotal} ELSE 0 END) missing, SUM(${price.api}) api_cost, SUM(${price.paid}) paid_cost ${base} GROUP BY day, s.model`).all(...params);
   const byDay = new Map(range.days.map((day) => [day, []])); for (const row of dailyRows) byDay.get(row.day)?.push(row);
   const daily = range.days.map((day) => ({ day, series: byDay.get(day) }));
   const agentWeek = agentsCalendar(query);
@@ -350,10 +350,10 @@ export function data(query) {
   `).all(...params);
   const topSessions = sessions.slice(0, 10);
   const conversations = expanded ? conversationDetails(sessions, base, params, price) : undefined;
-  const models = db.prepare(`SELECT COALESCE(s.model,'Modèle inconnu') label, SUM(${tokenTotal}) total, SUM(${price.api}) api_cost, SUM(${price.paid}) paid_cost ${base} GROUP BY s.model ORDER BY total DESC`).all(...params);
-  const agents = db.prepare(`SELECT s.agent label, SUM(${tokenTotal}) total, SUM(${price.api}) api_cost, SUM(${price.paid}) paid_cost ${base} GROUP BY s.agent ORDER BY total DESC`).all(...params);
-  const platforms = db.prepare(`SELECT s.platform label, SUM(${tokenTotal}) total, SUM(${price.api}) api_cost, SUM(${price.paid}) paid_cost ${base} GROUP BY s.platform ORDER BY total DESC`).all(...params);
-  const projects = db.prepare(`SELECT COALESCE(s.project,'Projet inconnu') label, SUM(${tokenTotal}) total, SUM(${price.api}) api_cost, SUM(${price.paid}) paid_cost ${base} GROUP BY s.project ORDER BY total DESC`).all(...params);
+  const models = db.prepare(`SELECT COALESCE(s.model,'Modèle inconnu') label, SUM(${tokenTotal}) total, SUM(s.cached_input_tokens) cache_tokens, SUM(${price.api}) api_cost, SUM(${price.paid}) paid_cost ${base} GROUP BY s.model ORDER BY total DESC`).all(...params);
+  const agents = db.prepare(`SELECT s.agent label, SUM(${tokenTotal}) total, SUM(s.cached_input_tokens) cache_tokens, SUM(${price.api}) api_cost, SUM(${price.paid}) paid_cost ${base} GROUP BY s.agent ORDER BY total DESC`).all(...params);
+  const platforms = db.prepare(`SELECT s.platform label, SUM(${tokenTotal}) total, SUM(s.cached_input_tokens) cache_tokens, SUM(${price.api}) api_cost, SUM(${price.paid}) paid_cost ${base} GROUP BY s.platform ORDER BY total DESC`).all(...params);
+  const projects = db.prepare(`SELECT COALESCE(s.project,'Projet inconnu') label, SUM(${tokenTotal}) total, SUM(s.cached_input_tokens) cache_tokens, SUM(${price.api}) api_cost, SUM(${price.paid}) paid_cost ${base} GROUP BY s.project ORDER BY total DESC`).all(...params);
   const options = db.prepare('SELECT DISTINCT platform, agent, model, project FROM sessions ORDER BY platform, agent, model').all();
   const pricing = db.prepare(`SELECT p.platform, p.model, p.input_usd_per_million input_usd_per_million, p.cached_input_usd_per_million cached_input_usd_per_million, p.output_usd_per_million output_usd_per_million, p.reasoning_usd_per_million reasoning_usd_per_million, p.cache_writes_usd_per_million cache_writes_usd_per_million, p.per_minute_usd per_minute_usd, p.color color, p.updated_at updated_at FROM model_pricing p WHERE p.pricing_unit='per_1M_tokens' GROUP BY p.platform, p.model ORDER BY p.model, p.platform`).all();
   const sourceRows = db.prepare(`SELECT s.platform platform, ${sessionCount} sessions FROM sessions s GROUP BY s.platform`).all();
@@ -459,10 +459,11 @@ const server = http.createServer(async (req, res) => {
       const points = db.prepare("SELECT taken_at t, primary_remaining p, secondary_remaining s FROM limits_history WHERE julianday(taken_at) >= julianday('now', ?) ORDER BY taken_at").all(`-${days} days`);
       return sendJson(res, { points });
     }
-    if (url.pathname === '/api/version') return sendJson(res, { stamp: Math.max(...['index.html', 'app.js', 'style.css'].map((f) => fs.statSync(path.join(publicDir, f)).mtimeMs)), commit: localCommit, activityVersion: ACTIVITY_VERSION });
+    if (url.pathname === '/api/version') return sendJson(res, { stamp: Math.max(...['index.html', 'app.js', 'dashboard.js', 'style.css'].map((f) => fs.statSync(path.join(publicDir, f)).mtimeMs)), commit: localCommit, activityVersion: ACTIVITY_VERSION });
     if (req.method === 'POST' && url.pathname === '/api/update') return sendJson(res, pullUpdate());
     if (url.pathname === '/favicon.svg') return sendFile(res, path.join(root, 'assets', 'logo.svg'));
     if (url.pathname === '/') return sendFile(res, path.join(publicDir, 'index.html'));
+    if (url.pathname === '/dashboard.js') return sendFile(res, path.join(publicDir, 'dashboard.js'));
     if (url.pathname === '/app.js') return sendFile(res, path.join(publicDir, 'app.js'));
     if (url.pathname === '/style.css') return sendFile(res, path.join(publicDir, 'style.css'));
     res.writeHead(404); res.end('Not found');
@@ -480,7 +481,7 @@ export function startServer({ open = false, port = process.env.PORT ? Number(pro
       const address = server.address();
       const url = `http://127.0.0.1:${address.port}`;
       console.log(`Token Dashboard: ${url}`);
-      initialRefreshTimer = setTimeout(() => {
+      if (process.env.AI_USAGE_TRAY !== '1') initialRefreshTimer = setTimeout(() => {
         initialRefreshTimer = null;
         if (!refreshState.startedAt) refresh(true).catch((error) => console.error(`Initial refresh failed: ${error.message}`));
       }, 1000);

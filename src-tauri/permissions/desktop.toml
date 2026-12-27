@@ -1,0 +1,4 @@
+[[permission]]
+identifier = "allow-desktop"
+description = "Contrôles du tableau de bord sur la fenêtre locale."
+commands.allow = ["desktop"]

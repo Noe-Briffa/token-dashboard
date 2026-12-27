@@ -153,7 +153,7 @@ Base OpenCode ~/.local/share/opencode/opencode.db
 - serveur `node:http` natif ;
 - SQLite via `node:sqlite` et `DatabaseSync` ;
 - HTML, CSS et JavaScript sans framework frontend ;
-- SVG généré directement côté navigateur pour les donuts et l'historique des quotas ;
+- graphiques en barres et classements interactifs en HTML et CSS ;
 - Git pour la mise à jour optionnelle depuis l'interface ;
 - API OpenAI pour les limites Codex ;
 - API ADtention pour le solde et les impressions rémunérées.
@@ -448,21 +448,17 @@ Une fois le serveur et l’application arrêtés, sauvegarder tout le dossier de
 
 ## 9. Interface utilisateur
 
-L'interface est une page HTML unique dans `public/index.html`. Le rendu est piloté par `public/app.js` et les styles sont dans `public/style.css`.
+L’interface partage une page HTML entre les versions web et Windows. Le module `public/dashboard.js` gère les formats, les préférences et l’historique. `public/app.js` gère les tableaux, les filtres et les agrégats. Les styles se trouvent dans `public/style.css`.
 
-### En-tête
+### Fenêtre et navigation
 
-L'en-tête affiche :
+Sous Windows, le volet s’ouvre près de l’horloge. Le bouton de panneau ajoute un historique compact. La punaise réduit les informations à deux jauges au premier plan. L’analyse se répartit en quatre onglets, Quotas, Activité, Conversations et Réglages. Le navigateur commence directement sur Quotas.
 
-- le nom `Token Dashboard` ;
-- l'état et l'heure de la dernière actualisation ;
-- le bouton de mise à jour Git lorsqu'une version distante est détectée ;
-- le sélecteur de thème ;
-- le bouton `Actualiser`.
+Le menu de l’icône permet de changer de format ou de quitter. Une fermeture masque l’interface. Le serveur local reste disponible et la collecte des journaux est suspendue. La préférence de suivi en arrière-plan autorise les demandes de quota toutes les cinq minutes. Le démarrage automatique, le raccourci global, les notifications et le suivi en arrière-plan sont désactivés par défaut. Les préférences du tableau de bord Windows sont conservées dans le fichier `dashboard.json` du répertoire de configuration Tauri.
 
 ### Filtres
 
-Codex est sélectionné à l’ouverture. Choisir OpenCode ou toutes les plateformes déclenche la lecture de la base OpenCode. Les sélecteurs donnent accès à l’agent, à la mesure (tokens ou estimation API) et à la période. Les périodes prédéfinies couvrent 1, 7, 14, 30, 90, 180 ou 365 jours. Une plage personnalisée peut couvrir jusqu’à 3 660 jours.
+Codex est sélectionné à l’ouverture. Choisir OpenCode ou toutes les plateformes déclenche la lecture de la base OpenCode. Les sélecteurs donnent accès à l’agent, à la mesure (tokens totaux, hors cache ou estimation API) et à la période. Les périodes prédéfinies couvrent 1, 7, 14, 30, 90, 180 ou 365 jours. Une plage personnalisée peut couvrir jusqu’à 3 660 jours.
 
 Le seuil initial est zéro. Les graphiques regroupent sous « Autres » les valeurs inférieures au seuil, exprimé en millions de tokens. Le filtre de projet correspond au nom de dossier affiché. Les sélections de projet et de modèle restent visibles jusqu’à leur suppression.
 
@@ -494,15 +490,9 @@ cached_input_tokens / (input_tokens + cached_input_tokens)
 
 L'économie estimée utilise la différence entre le prix d'entrée normal et le prix d'entrée cache.
 
-### Donuts
+### Classements
 
-Trois graphiques circulaires affichent la répartition selon :
-
-1. modèle ;
-2. agent pour une seule plateforme ou plateforme en vue combinée ;
-3. projet.
-
-Chaque légende est interactive. Cliquer sur un élément active le filtre correspondant. Cliquer à nouveau ou utiliser l'action `Tous` retire le filtre.
+Les boutons Modèles, Agents et Projets changent la liste affichée sous le graphique d’activité. La vue combinée propose Plateformes à la place des agents. Chaque ligne affiche un volume et sa part. Cliquer sur la ligne applique le filtre correspondant. Un second clic le retire. Les montants sous le seuil restent inclus dans « Autres ».
 
 Les couleurs de modèles connus sont stables. Les nouveaux modèles reçoivent une couleur calculée à partir d'un hash stable afin d'éviter que les couleurs changent à chaque rendu.
 
@@ -554,17 +544,7 @@ Les seuils s’adaptent à l’activité de la semaine. Chaque session compte un
 
 ### Limites Codex
 
-Le bandeau des limites affiche :
-
-- fenêtre de cinq heures ;
-- fenêtre hebdomadaire ;
-- pourcentage restant ;
-- heure de reset ;
-- plan lorsque l'API le fournit.
-
-Sous `20 %` restant, la limite est signalée comme basse.
-
-Si seule la fenêtre hebdomadaire est disponible, le bandeau affiche une barre pleine largeur. La durée permet de distinguer les fenêtres de cinq heures et d’une semaine.
+Le volet affiche le solde de chaque fenêtre et son échéance. Si une seule fenêtre est disponible, le volet la sélectionne automatiquement et réserve la deuxième ligne à la projection. Aucun quota absent ne vaut zéro. Les valeurs à 20 % ou moins sont signalées en ambre. Dans la vue complète, le forfait est indiqué lorsque le service le communique.
 
 Les états possibles incluent notamment :
 
@@ -581,9 +561,7 @@ En cas d'échec après un succès, les dernières valeurs connues peuvent être 
 
 ### Historique des limites
 
-L'historique est masqué par défaut et peut être affiché avec le bouton prévu dans le bandeau des limites.
-
-La courbe est affichée uniquement après l'accumulation d'au moins quatre points. Elle utilise les fenêtres disponibles sur les sept derniers jours.
+Le panneau latéral et l’onglet Quotas présentent une fenêtre à la fois. L’historique complet accepte les 24 dernières heures, les 7 derniers jours ou les 30 derniers jours. Chaque barre conserve la dernière observation de son intervalle. Une zone hachurée correspond à une absence de données. Le graphique apparaît lorsque deux intervalles au moins ont une valeur. Les touches fléchées, Début et Fin permettent de le parcourir.
 
 ### Projection de consommation
 

@@ -1,56 +1,38 @@
-# Design System
+# Interface de Token Dashboard
 
-## Visual Theme
+## Hiérarchie
 
-Mineral light: une surface claire légèrement chaude, de l'encre graphite et
-des accents de données sobres. Le thème est conçu pour une consultation
-prolongée dans un bureau éclairé, avec assez de contraste pour les chiffres et
-les tableaux.
+En mode compact, montrer d’abord le quota restant et l’échéance. Dans l’analyse, distinguer les fenêtres de quota, les volumes de tokens et les coûts estimés. Un quota de 5 heures peut être observé sur plusieurs jours. Toujours préciser la durée de la fenêtre et la période de l’historique.
 
-## Color Palette
+| Vue Windows | Taille initiale en pixels logiques | Contenu |
+| --- | --- | --- |
+| Volet | 352 × 290 | Quotas et réinitialisations |
+| Panneau latéral | 320 × 506 | Jauges et série historique sélectionnée |
+| Mini-widget | 248 × 88 | Soldes et en-tête déplaçable |
+| Analyse | 880 × 556 | Quotas, Activité, Conversations et Réglages |
 
-- `--bg`: `oklch(96% 0.012 95)`, surface générale ivoire minérale.
-- `--surface`: `oklch(99% 0.006 95)`, surface principale.
-- `--surface-muted`: `oklch(93% 0.012 95)`, barres d'outils et zones secondaires.
-- `--ink`: `oklch(24% 0.018 255)`, texte principal graphite bleuté.
-- `--ink-muted`: `oklch(52% 0.025 255)`, texte secondaire.
-- `--line`: `oklch(86% 0.018 95)`, séparateurs discrets.
-- `--accent`: `oklch(61% 0.145 164)`, action et sélection menthe.
-- `--accent-soft`: `oklch(91% 0.055 164)`, fonds d'état accentué.
-- Data colors use deliberate mint, violet, amber, blue and coral roles.
+Pour les fenêtres compactes, tenir compte de la zone de travail disponible et du facteur d’échelle du moniteur. Fermer au clic extérieur ou avec Échap. Le mini-widget reste au premier plan jusqu’à une action explicite. La fermeture masque la fenêtre dans la zone de notification.
 
-## Theme Variants
+## Couleurs et typographie
 
-The default preference is `system`. Users can explicitly choose `light` or
-`dark`; an explicit choice is persisted locally. The dark variant uses mineral
-night surfaces rather than pure black: `--bg` at approximately 17% lightness,
-panels at 22%, graphite-tinted borders, warm light text and a slightly
-desaturated mint accent. Data colors keep their meaning and are adjusted only
-for contrast against the active surface.
+Le thème suit Windows par défaut. Les choix clair et sombre sont mémorisés localement. Les couleurs de référence se trouvent au début de `public/style.css`.
 
-## Typography
+| Rôle | Clair | Sombre |
+| --- | --- | --- |
+| Surface | #FFFFFF | #202226 |
+| Texte | #1D2128 | #F3F5FA |
+| Texte secondaire | #606773 | #B3BAC7 |
+| Séparateurs | #E2E7EE | #393D43 |
+| Données | #3398FB | #58ADFF |
+| Actions | #075FAE | #8AC6FF |
+| Seuil bas | #984405 | #FFCB88 |
 
-Use `Inter`, `ui-sans-serif`, `system-ui`, sans-serif. Use a compact fixed
-scale for product UI: 11px metadata, 12px labels, 14px body, 16px section
-titles, 30px page title. Numbers use `font-variant-numeric: tabular-nums`.
+Utiliser Segoe UI Variable, Segoe UI ou la police système, avec chiffres tabulaires. Préférer les séparateurs fins aux panneaux imbriqués. Garder les couleurs personnalisées des modèles dans les graphiques d’activité. Les trois barres de `assets/logo.svg` servent de repère dans l’en-tête et la zone de notification. Régénérer les icônes avec `npm run icons`.
 
-## Layout
+## Graphiques et accessibilité
 
-Use a centered max-width of 1360px with 24px desktop gutters and 16px mobile
-gutters. Establish hierarchy through whitespace: toolbar, summary strip,
-primary chart, secondary analysis, then details. Avoid nested cards where a
-section boundary or table header is sufficient.
+Conserver une échelle fixe de 0 à 100 % pour les quotas. Une case hachurée correspond à une absence de relevé. Une mesure nulle reste identifiable. Afficher la date et la valeur au survol ou au focus clavier. Permettre le parcours par flèches, Début et Fin.
 
-## Components
+Dans Activité, une seule répartition est visible à la fois. Aligner les valeurs et les pourcentages. Garder les filtres appliqués visibles et permettre de les retirer. Les coûts d’API partiels et les sources indisponibles doivent rester explicitement signalés.
 
-- Buttons: 8px radius, solid accent for primary action, outlined secondary.
-- Controls: 8px radius, minimum 36px height, visible focus ring.
-- Panels: 14px radius, 1px line, low-contrast surface, no decorative shadow.
-- Metrics: compact editorial cells with label, value and contextual note.
-- Charts: strong axis contrast, visible empty state, labels only where useful.
-- Tables: sticky-feeling headers through contrast, restrained row separators.
-
-## Motion
-
-Use 150ms to 220ms ease-out transitions for controls and state changes only.
-Disable non-essential transitions under `prefers-reduced-motion`.
+Viser WCAG AA. Ne jamais utiliser uniquement la couleur pour transmettre une information. Conserver un focus perceptible et respecter `prefers-reduced-motion`.

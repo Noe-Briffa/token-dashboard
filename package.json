@@ -1,6 +1,6 @@
 {
   "name": "ai-usage-monitor",
-  "version": "0.1.15",
+  "version": "0.2.0",
   "description": "Dashboard local de suivi des usages Codex et OpenCode",
   "author": "Noe Briffa",
   "private": true,
@@ -15,7 +15,7 @@
     "tauri:build": "tauri build",
     "pretauri:build": "npm run prepare:tauri-runtime",
     "prepare:tauri-runtime": "node scripts/prepare-tauri-runtime.cjs",
-    "icons": "electron scripts/generate-icons.cjs",
+    "icons": "node scripts/generate-icons.cjs",
     "build:win": "electron-builder --win nsis",
     "collect": "node src/cli.js",
     "test": "node --test"

@@ -1,3 +1,4 @@
+import { createDashboard } from './dashboard.js';
 const number = new Intl.NumberFormat('fr-FR');
 const compact = new Intl.NumberFormat('fr-FR', { notation: 'compact', maximumFractionDigits: 1 });
 const money = new Intl.NumberFormat('fr-FR', { style: 'currency', currency: 'USD', minimumFractionDigits: 2, maximumFractionDigits: 2 });
@@ -70,16 +71,19 @@ function applyTheme(preference) {
   $('#theme').value = preference;
 }
 const modeLabel = () => 'Estimation API';
-const value = (row) => Number(row[$('#metric').value === 'cost' ? $('#cost-mode').value : 'total'] ?? 0);
+const value = (row) => {
+  if ($('#metric').value === 'net') return Math.max(0, Number(row.total) - Number(row.cache_tokens || 0));
+  return Number(row[$('#metric').value === 'cost' ? $('#cost-mode').value : 'total'] ?? 0);
+};
 const formatted = (amount) => $('#metric').value === 'cost' ? money.format(amount) : compact.format(amount);
 const tokenThreshold = () => $('#metric').value === 'total' ? Math.max(0, Number($('#min-tokens')?.value) || 0) * 1e6 : 0;
 
-const modelPalette = [18, 48, 78, 108, 138, 168, 198, 228, 258, 288, 318, 348].map((hue) => `hsl(${hue} 68% 62%)`);
+const modelPalette = ['#217ce0', '#52a3fa', '#589cb3', '#6290c7', '#4271b2', '#91bdfa', '#3e969f', '#5680aa', '#517ddb', '#7da8d9', '#519bc7', '#445e97'];
 const canonicalModel = (model) => String(model || 'Modèle inconnu').trim().toLowerCase().replace(/\s+/g, ' ');
 const knownModelColors = new Map([
   ['codex-auto-review', modelPalette[0]],
-  ['gpt-6.3-astra', '#238F79'],
-  ['gpt-6.2-sol', '#8872CD'],
+  ['gpt-6.3-astra', '#328ef0'],
+  ['gpt-6.2-sol', '#7ebdfb'],
   ['gpt-5.3-codex', modelPalette[1]],
   ['gpt-5.4', modelPalette[2]],
   ['gpt-5.4-mini', modelPalette[3]],
@@ -128,8 +132,9 @@ function mergeByModel(rows) {
   const merged = new Map();
   for (const row of rows) {
     const label = row.label || row.model || 'Modèle inconnu';
-    const current = merged.get(label) || { ...row, label, total: 0, missing: 0, api_cost: 0, paid_cost: 0 };
+    const current = merged.get(label) || { ...row, label, total: 0, cache_tokens: 0, missing: 0, api_cost: 0, paid_cost: 0 };
     current.total += Number(row.total) || 0;
+    current.cache_tokens += Number(row.cache_tokens) || 0;
     current.missing += Number(row.missing) || 0;
     current.api_cost += Number(row.api_cost) || 0;
     current.paid_cost += Number(row.paid_cost) || 0;
@@ -210,25 +215,22 @@ function renderDonut(id, totalId, rows, target) {
   const limitSummary = $(`#${target}-limit-summary`);
   if (limitSummary) limitSummary.textContent = `${number.format(Math.min(limit || usable.length, usable.length))}/${number.format(usable.length)}`;
   if (!total) {
-    const empty = rows.some((row) => row.total > 0) ? 'Aucun coût chiffré sur la période.' : 'Aucune activité sur la période.';
+    const empty = $('#metric').value === 'net' ? 'Aucun token hors cache.' : rows.some((row) => row.total > 0) ? 'Aucun coût chiffré sur la période.' : 'Aucune activité sur la période.';
     $(`#${id}`).innerHTML = `<span class="muted">${empty}</span>`;
     return;
   }
-  let offset = 0;
-  const arcs = chartRows.map((row) => {
-    const dash = value(row) / total * 263.89, color = row.other ? 'var(--line-strong)' : colorFor(row, target);
-    offset += dash;
-    return `<circle cx="50" cy="50" r="42" fill="none" stroke="${color}" stroke-width="14" stroke-dasharray="${dash} ${263.89 - dash}" stroke-dashoffset="${-(offset - dash)}" transform="rotate(-90 50 50)"/>`;
-  }).join('');
   const current = $(`#${target}`)?.value || '';
   const legend = chartRows.map((row) => {
-    if (row.other) return `<span class="legend-other"><i class="dot" style="background:var(--line-strong)"></i><label>Autres</label><small>${formatted(value(row))}</small></span>`;
+    const share = value(row) / total * 100;
+    const label = target === 'project' && !row.other ? shortProject(row.label) : row.label;
     const active = current && current === row.label;
-    const title = active ? 'Cliquer pour afficher tous' : `Filtrer par ${row.label}`;
-      return `<button data-filter="${target}" data-value="${escape(row.label)}" class="${active ? 'active' : ''}" data-tip="${escape(title)}"><i class="dot" style="background:${colorFor(row, target)}"></i><label>${escape(row.label)}</label><small>${formatted(value(row))}</small></button>`;
+    const title = active ? 'Retirer le filtre' : `Filtrer par ${row.label}`;
+    const attrs = row.other ? 'class="legend-other"' : `data-filter="${target}" data-value="${escape(row.label)}" aria-pressed="${Boolean(active)}" class="${active?'active':''}" data-tip="${escape(title)}"`;
+    const tag = row.other ? 'div' : 'button';
+    return `<${tag} ${attrs}><label>${escape(label)}</label><div class="rank-line"><i style="width:${share}%"></i></div><small>${formatted(value(row))}</small><b>${share.toLocaleString('fr-FR',{maximumFractionDigits:1})} %</b></${tag}>`;
   }).join('');
   const clearHint = current && usable.length === 1 && usable[0].label === current ? `<button class="legend-clear" data-clear="${target}" data-tip="Revenir à tous les ${target === 'model' ? 'modèles' : target === 'project' ? 'projets' : target === 'agent' ? 'agents' : 'plateformes'}">↺ Tous</button>` : '';
-  $(`#${id}`).innerHTML = `<svg class="donut" viewBox="0 0 100 100"><circle cx="50" cy="50" r="42" fill="none" stroke="var(--line)" stroke-width="14"/>${arcs}<text x="50" y="48">${$('#metric').value === 'cost' ? 'COÛT' : 'TOKENS'}</text><text x="50" y="60">${escape(formatted(overallTotal))}</text></svg><div class="legend">${legend}${clearHint}</div>`;
+  $(`#${id}`).innerHTML = `<div class="legend">${legend}${clearHint}</div>`;
   $(`#${id}`).querySelectorAll('button[data-filter]').forEach((button) => button.onclick = () => {
     const isActive = button.classList.contains('active');
     const input = $(`#${button.dataset.filter}`);
@@ -257,9 +259,10 @@ function groupChartDays(days, granularity) {
   return [...grouped.values()].map((day) => ({ ...day, series: mergeByModel(day.series) }));
 }
 function renderChart(days, range, pricing = []) {
-  const granularity = $('#chart-granularity').value;
+  const selected = $('#chart-granularity').value;
+  const granularity = selected !== 'auto' ? selected : days.length > 100 ? 'month' : days.length > 31 ? 'week' : 'day';
   days = groupChartDays(days, granularity);
-  const isTokens = $('#metric').value === 'total';
+  const isTokens = $('#metric').value !== 'cost';
   // bougies tokens : moins chers en bas (column-reverse => premier segment en bas)
   const inputPrice = new Map(pricing.map((row) => [row.model, Number(row.input_usd_per_million) || 0]));
   const outputPrice = new Map(pricing.map((row) => [row.model, Number(row.output_usd_per_million) || 0]));
@@ -274,7 +277,7 @@ function renderChart(days, range, pricing = []) {
   const max = Math.ceil(rawMax / magnitude * 4) / 4 * magnitude || 1;
   const ticks = [max, max * .75, max * .5, max * .25, 0];
   const granularityLabel = { day: 'jour', week: 'semaine', month: 'mois' }[granularity];
-  $('#daily-title').textContent = `${$('#metric').value === 'cost' ? modeLabel() : 'Tokens'} par ${granularityLabel}`;
+  $('#daily-title').textContent = `${$('#metric').value === 'cost' ? modeLabel() : $('#metric').value === 'net' ? 'Tokens hors cache' : 'Tokens'} par ${granularityLabel}`;
   $('#chart-annotation').textContent = days.some((day) => day.series.some((row) => row.missing)) ? '* Tarifs incomplets' : isTokens ? 'Coût API au-dessus' : 'Tokens au-dessus';
   $('#daily-range').textContent = `${range.start} au ${range.end}`;
   const dense = days.length > 14;
@@ -283,7 +286,7 @@ function renderChart(days, range, pricing = []) {
   const bars = days.map((day, index) => {
     const rows = day.series.filter((row) => value(row) > 0);
      const apiRows = day.series.filter((row) => row.api_cost != null), apiTotal = apiRows.reduce((sum, row) => sum + Number(row.api_cost), 0);
-     const tokenTotal = day.series.reduce((sum, row) => sum + Number(row.total || 0), 0);
+     const tokenTotal = isTokens ? totals[index] : day.series.reduce((sum, row) => sum + Number(row.total || 0), 0);
      const missing = day.series.some((row) => row.missing > 0);
      const apiValue = missing && !apiTotal ? 'N/D' : shortMoney(apiTotal) + (missing ? '*' : '');
      const tipName = (row) => String(row.model || row.label || '');
@@ -293,9 +296,9 @@ function renderChart(days, range, pricing = []) {
      const tipFoot = `${isTokens && tokenTotal ? `<span class="tip-foot">Total : ${escape(compact.format(tokenTotal))}</span>` : ''}${isTokens && apiRows.length ? `<span class="tip-foot">Estimation API : ${escape(apiValue)}${missing ? ' (tarifs incomplets)' : ''}</span>` : ''}`;
      barTips.push(`<b class="tip-day">${escape(day.day)}</b>${tipRows}${tipFoot}`);
      const height = totals[index] / max * 100, showLabel = index % labelStep === 0 || index === days.length - 1;
-     const showValueLabel = days.length <= 31 || index % 2 === 0 || index === days.length - 1;
+     const showValueLabel = days.length <= 10 || index % Math.ceil(days.length / 9) === 0;
      const label = granularity === 'month' ? day.day : day.day.slice(5);
-      const apiLabel = isTokens && apiRows.length && showValueLabel && (!dense || totals[index] > max * 0.03) ? apiValue : '';
+      const apiLabel = isTokens && apiRows.length && apiValue !== 'N/D' && showValueLabel && (!dense || totals[index] > max * 0.03) ? apiValue : '';
      const tokenLabel = !isTokens && tokenTotal && showValueLabel ? compact.format(tokenTotal) : '';
       const topLabel = apiLabel || tokenLabel;
       return `<div class="bar${rows.length ? '' : ' empty'}" style="--bar-height:${height}%" aria-label="${escape(`${day.day}\n${tipText}`)}" data-bar="${index}">${topLabel ? `<b class="bar-api">${topLabel}</b>` : ''}${rows.map((row) => `<i class="bar-segment" style="height:${value(row) / max * 100}%;background:${colorFor(row)}"></i>`).join('')}<span${showLabel ? '' : ' class="muted hidden"'}>${showLabel ? label : ''}</span></div>`;
@@ -468,10 +471,6 @@ function renderAdtention(balance) {
 function renderPricing(rows) {
   $('#pricing-rows').innerHTML = rows.map((row) => `<tr data-platform="${escape(row.platform)}" data-model="${escape(row.model)}"><td class="muted">${escape(row.platform)}</td><td><input class="model-color" type="color" name="color" value="${colorInputValue(row.color || modelColor(row.model))}" aria-label="Couleur de ${escape(row.model)}"></td><td>${escape(row.model)}</td>${[['input_usd_per_million', 'input'], ['cached_input_usd_per_million', 'cached'], ['output_usd_per_million', 'output'], ['reasoning_usd_per_million', 'reasoning']].map(([field, name]) => `<td><input class="rate" type="text" inputmode="decimal" name="${name}"${name === 'reasoning' && row.platform === 'codex' ? ' disabled title="Raisonnement inclus dans la sortie pour Codex"' : ''} aria-label="${escape(row.platform)} · ${escape(row.model)} · ${name}" value="${escape(row[field])}" placeholder="-"></td>`).join('')}</tr>`).join('');
 }
-const resetLabel = (iso) => {
-  if (!iso) return 'réinitialisation inconnue';
-  return 'réinitialisation ' + quotaDate.format(new Date(iso));
-};
 const quotaDate = new Intl.DateTimeFormat('fr-FR', { timeZone: 'Europe/Paris', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
 function forecastLabel(window) {
   const f = window.forecast;
@@ -485,107 +484,6 @@ function forecastLabel(window) {
     ? 'Épuisement estimé le ' + quotaDate.format(new Date(f.exhaustsAt))
     : `Environ ${Math.round(f.atReset)} % restants à la remise à zéro`;
   return `<div class="pace${f.exhaustsAt ? ' at-risk' : ''}"><strong>${prediction}</strong><span>Rythme ${sample} · ${rate(f.hourly)} ${unit} · Pour tenir jusqu’au renouvellement, viser au plus ${rate(f.sustainableHourly)} ${unit}.</span></div>`;
-}
-const LIMIT_ALERT = 20; // seuil fixe : bandeau rouge + ligne pointillée sous ce % restant
-const HISTORY_MIN_POINTS = 4; // en dessous : message d'attente plutôt qu'un faux plat
-const readHistoryPref = () => { try { return localStorage.getItem('usage-monitor-history') === 'shown'; } catch { return false; } };
-const saveHistoryPref = (shown) => { try { localStorage.setItem('usage-monitor-history', shown ? 'shown' : 'hidden'); } catch { /* préférence session uniquement */ } };
-let limitsHistory = null, lastLimits = null;
-function historyScale(points) {
-  const values = points.flatMap((point) => [point.p, point.s]).filter(Number.isFinite);
-  return values.length ? { lo: 0, hi: 100 } : null;
-}
-function paintHistory() {
-  if (!readHistoryPref()) return;
-  let el = $('#limit-history');
-  const points = limitsHistory?.points || [];
-  if (points.length < HISTORY_MIN_POINTS) { if (el) el.innerHTML = '<span class="muted limit-history-label">Historique en cours de constitution…</span>'; return; }
-  const scale = historyScale(points);
-  if (!scale) { el?.remove(); return; }
-  if (!el && $('#limits .limit-grid')) { el = document.createElement('div'); el.className = 'limit-history'; el.id = 'limit-history'; $('#limits').appendChild(el); }
-  if (!el) return;
-  const W = 300, H = 110, T = 4, plotH = H - T - 4; // SVG = traits seuls, tous les textes sont en HTML (non déformés)
-  const x = (i) => (i / Math.max(points.length - 1, 1) * W).toFixed(1);
-  const y = (v) => (T + (1 - (Math.min(100, Math.max(0, v)) - scale.lo) / (scale.hi - scale.lo)) * plotH).toFixed(1);
-  const path = (key) => {
-    const usable = points.map((point, i) => ({ i, v: point[key] })).filter((point) => Number.isFinite(point.v));
-    if (usable.length < 2) return '';
-    return usable.map((point) => `${point === usable[0] ? 'M' : 'L'}${x(point.i)},${y(point.v)}`).join('');
-  };
-  const series = (key) => points.map((point, i) => ({ i, v: point[key] })).filter((point) => Number.isFinite(point.v));
-  const primary = series('p'), secondary = series('s'), lastPoint = primary[primary.length - 1], lastSecondary = secondary[secondary.length - 1];
-  const currentValue = (items) => items.length ? `${Math.round(items[items.length - 1].v)} %` : '-';
-  const d = path('p'), area = d ? `${d}L${x(points.length - 1)},${y(0)}L0,${y(0)}Z` : '';
-  const marker = lastPoint ? `<i class="spark-marker" data-tip="5 heures : ${Math.round(lastPoint.v)} % restants" style="left:${(lastPoint.i / Math.max(points.length - 1, 1) * 100).toFixed(2)}%;top:${y(lastPoint.v)}px"></i>` : '';
-  const secondaryMarker = lastSecondary ? `<i class="spark-marker secondary" data-tip="Hebdo : ${Math.round(lastSecondary.v)} % restants" style="left:${(lastSecondary.i / Math.max(points.length - 1, 1) * 100).toFixed(2)}%;top:${y(lastSecondary.v)}px"></i>` : '';
-  const spanMs = Date.parse(points[points.length - 1].t) - Date.parse(points[0].t);
-  const byHour = spanMs < 24 * 3600000;
-  const fmtX = (t) => byHour ? new Date(t).toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' }).replace(':', 'h') : new Date(t).toLocaleDateString('fr-FR', { day: 'numeric', month: 'short' });
-  const caption = byHour ? `dernières ${Math.max(1, Math.round(spanMs / 3600000))} h` : '7 derniers jours';
-  const inAlert = LIMIT_ALERT >= scale.lo && LIMIT_ALERT <= scale.hi;
-  const alertChip = inAlert ? `<span class="spark-threshold-chip" style="top:${y(LIMIT_ALERT)}px">${LIMIT_ALERT} %</span>` : '';
-  const axis = [100, 50, 0].map((value) => `<span class="spark-y" style="top:${y(value)}px">${value} %</span>`).join('');
-  const grid = [100, 50, 20, 0].map((value) => `<i class="spark-grid${value === LIMIT_ALERT ? ' threshold' : ''}" style="top:${y(value)}px"></i>`).join('');
-  el.innerHTML = `<div class="spark-head"><div class="spark-legend"><span class="spark-key solid"><span>5 heures</span><b>${currentValue(primary)}</b></span><span class="spark-key dashed"><span>Hebdo</span><b>${currentValue(secondary)}</b></span></div><span class="muted">${escape(caption)} · % restants</span></div>`
-    + `<div class="spark-wrap">${axis}<div class="spark-plot">${grid}`
-    + `<svg class="limit-spark" role="img" aria-label="Historique des limites Codex, 5 heures et hebdomadaire" viewBox="0 0 ${W} ${H}" preserveAspectRatio="none">${area ? `<path d="${area}" class="spark-area"/>` : ''}<path d="${path('s')}" class="spark-secondary"/><path d="${d}" class="spark-primary"/></svg>`
-    + secondaryMarker + marker + alertChip + `</div></div>`
-    + `<div class="spark-x"><span>${escape(fmtX(points[0].t))}</span><span>${escape(fmtX(points[points.length - 1].t))}</span></div>`;
-}
-let historyAt = 0;
-async function loadHistory(force = false) {
-  if (!readHistoryPref()) return;
-  if (!force && Date.now() - historyAt < 300000) return;
-  try { limitsHistory = await (await fetch('/api/limits/history?days=7')).json(); historyAt = Date.now(); paintHistory(); } catch { /* courbe garde son état */ }
-}
-const ageLabel = (iso) => {
-  if (!iso) return '';
-  const minutes = Math.max(0, Math.round((Date.now() - new Date(iso)) / 60000));
-  if (minutes < 1) return "à l'instant";
-  return minutes < 60 ? `il y a ${minutes} min` : `il y a ${Math.floor(minutes / 60)} h`;
-};
-function renderLimits(limits) {
-  lastLimits = limits;
-  const el = $('#limits');
-  const showHistory = readHistoryPref();
-  const low = (window) => window && Number.isFinite(window.remaining) && window.remaining < LIMIT_ALERT;
-  const bar = (label, window, stale = false) => window
-    ? `<div class="limit${stale ? ' stale' : ''}${low(window) ? ' low' : ''}"><div class="limit-head"><b>${label}</b><span>${Math.round(window.remaining)} % restants · ${resetLabel(window.resetsAt)}</span></div><div class="limit-track"><i style="width:${Math.min(100, Math.max(0, window.remaining))}%"></i></div>${stale ? '' : forecastLabel(window)}</div>`
-    : `<div class="limit"><div class="limit-head"><b>${label}</b><span class="muted">indisponible</span></div></div>`;
-  const networkNote = { timeout: 'délai dépassé vers chatgpt.com', dns: 'DNS ne résout pas chatgpt.com', tls: 'connexion TLS refusée par chatgpt.com', connection: 'connexion interrompue vers chatgpt.com', unknown: 'erreur réseau vers chatgpt.com' }[limits.reason];
-  const note = { auth_expired: 'session Codex expirée, relance Codex', not_connected: 'Codex non connecté', not_applicable: 'sans objet (clé API)', network: networkNote || 'réseau injoignable (chatgpt.com)', rate_limited: 'OpenAI limite les appels, réessaie plus tard', service: 'service OpenAI en erreur', empty: 'réponse OpenAI sans fenêtres de quota' }[limits.status] || 'limites indisponibles pour le moment';
-  const title = `Limites Codex${limits.plan ? ` · ${escape(limits.plan)}` : ''}`;
-  const alert = [['5 heures', limits.primary], ['Hebdo', limits.secondary]].filter(([, window]) => low(window)).map(([label]) => label).join(' et ');
-  const badge = alert ? `<b class="limit-alert">⚠ ${escape(alert)} sous les ${LIMIT_ALERT} %</b>` : '';
-  const toggle = `<button id="limits-history-toggle" class="head-toggle" aria-pressed="${showHistory}">${showHistory ? 'Masquer le graphique' : 'Afficher le graphique'}</button>`;
-  const bars = [['5 heures', limits.primary], ['Hebdo', limits.secondary]].filter(([, window]) => window).map(([label, window]) => bar(label, window, limits.status !== 'connected')).join('');
-  const grid = `<div class="limit-grid">${bars}</div>${showHistory ? '<div class="limit-history" id="limit-history"></div>' : ''}`;
-  if (limits.status === 'connected') el.innerHTML = `<div class="panel-head"><h2>${title}</h2><span>${badge || escape(ageLabel(limits.fetchedAt))}</span>${toggle}</div>${grid}`;
-  else if (limits.primary || limits.secondary) el.innerHTML = `<div class="panel-head"><h2>${title}</h2><span class="muted">${badge ? `${badge} ` : ''}${escape(note)} · ${escape(ageLabel(limits.fetchedAt))}</span><span class="limit-actions"><button id="limits-retry">Réessayer</button>${toggle}</span></div>${grid}`;
-  else el.innerHTML = `<div class="panel-head"><h2>Limites Codex</h2><span class="muted">${escape(note)}</span><button id="limits-retry">Réessayer</button></div>`;
-  const retry = $('#limits-retry');
-  if (retry) retry.onclick = () => { loadLimits(true); loadHistory(true); };
-  const toggleBtn = $('#limits-history-toggle');
-  if (toggleBtn) toggleBtn.onclick = () => { saveHistoryPref(!readHistoryPref()); renderLimits(lastLimits); loadHistory(true); };
-  paintHistory();
-}
-let limitsAt = 0;
-async function loadLimits(force = false) {
-  if (!force && Date.now() - limitsAt < 60000) return { ok: true, cached: true };
-  const historyPromise = loadHistory(force);
-  try {
-    const response = await fetch(`/api/limits${force ? '?force=1' : ''}`);
-    const limits = await response.json();
-    if (!response.ok) throw new Error(limits.error || 'Limites indisponibles');
-    renderLimits(limits);
-    limitsAt = Date.now();
-    await historyPromise;
-    paintHistory();
-    return { ok: limits.status === 'connected', limits };
-  } catch (error) {
-    await historyPromise;
-    return { ok: false, error };
-  }
 }
 function renderSplit(s) {
   const mode = 'api';
@@ -626,7 +524,8 @@ function renderFilters(options) {
     filters.append(button);
   }
   $('#skills-panel').hidden = platform === 'codex' || Boolean($('#model').value || $('#project').value);
-  $('#limits').hidden = platform === 'opencode';
+  $('[data-rank="agent"]').textContent = platform ? 'Agents' : 'Plateformes';
+  $('#more-filters').textContent = agent.value || Number($('#min-tokens').value) ? 'Filtres actifs' : 'Filtres';
 }
 const sessionDate = new Intl.DateTimeFormat('fr-FR', { timeZone: 'Europe/Paris', dateStyle: 'short', timeStyle: 'short' });
 let conversationRows = [], sessionPage = 0;
@@ -760,13 +659,14 @@ function render(data) {
     : number.format(s.total);
   $('#metrics').innerHTML = [
     metric('Sessions', number.format(s.sessions), s.historical_tokens ? `${number.format(s.calls)} appels recensés · historique partiel` : `${number.format(s.calls)} appels modèle`),
+    $('#metric').value === 'net' ? metric('Tokens hors cache', compact.format(Math.max(0, s.total - s.cached)), `${compact.format(s.total)} au total`, tokenDetail) :
     metric('Tokens totaux', compact.format(s.total), s.historical_tokens ? `dont ${compact.format(s.historical_tokens)} sans fichier source` : tokenNote, tokenDetail),
     metric('Cache des prompts', cacheValue, cacheNote, cacheTitle),
     metric('Modèle principal', escape(topModel?.label || '-'), '', topModel?.label || ''),
     metric(missing && cost ? 'Estimation API partielle' : modeLabel(), unpriced || cost == null ? 'Indisponible' : money.format(cost), priceNote),
   ].join('');
   const editPrice = $('#metrics a');
-  if (editPrice) editPrice.onclick = () => { $('#prices-panel').open = true; };
+  if (editPrice) editPrice.onclick = () => { dashboard.setTab('settings'); $('#prices-panel').open = true; };
   const onePlatform = Boolean($('#platform').value);
   $('#breakdown-title').textContent = onePlatform ? 'Utilisation par agent' : 'Utilisation par plateforme';
   renderDonut('model-donut', 'model-total', models, 'model');
@@ -819,7 +719,7 @@ function paint(data, version) {
   const status = data.refreshing || source?.status === 'idle' ? 'Collecte en cours…' : source?.status === 'not_connected' ? 'Source indisponible · données locales' : `Actualisé à ${new Date(source?.lastRefreshAt || Date.now()).toLocaleTimeString('fr-FR')}`;
   $('#status').textContent = `${status} · ${data.range.start} au ${data.range.end}`;
   clearTimeout(skillStatusTimer);
-  if (data.refreshing) skillStatusTimer = setTimeout(() => { if (!refreshPromise) load(); }, 1000);
+  if (data.refreshing && dashboard.active()) skillStatusTimer = setTimeout(() => { if (!refreshPromise && dashboard.active()) load(); }, 1000);
   if ($('#platform').value === 'codex') return;
   fetch('/api/adtention/balance')
     .then((response) => response.ok ? response.json() : null)
@@ -833,12 +733,14 @@ function flushPendingData() {
   paint(data, version);
 }
 function requestRefresh() {
+  if (!dashboard.active()) return;
   if (manualRefreshPromise) { refreshQueued = true; return; }
   if (document.hidden || scrolling) { refreshQueued = true; return; }
   refreshQueued = false;
   load(true);
 }
 async function load(refresh = false) {
+  if (!dashboard.active()) return { ok: true, skipped: true };
   // La collecte peut durer plusieurs secondes. Les filtres restent utilisables sur le cache.
   if (refresh) {
     try {
@@ -880,7 +782,12 @@ $('#refresh').onclick = () => {
   const button = $('#refresh'), feedback = $('#refresh-feedback');
   button.disabled = true; button.textContent = 'Actualisation…'; button.classList.add('is-refreshing');
   feedback.textContent = 'Mise à jour en cours'; feedback.classList.add('visible');
-  manualRefreshPromise = Promise.all([load(true), loadLimits(true)]).then(([dataResult, limitsResult]) => {
+  manualRefreshPromise = Promise.all([load(true), dashboard.refreshLimits(true)]).then(([dataResult, limitsResult]) => {
+    if (dataResult.skipped) {
+      button.textContent = limitsResult.ok ? 'Actualisé ✓' : 'Réessayer';
+      feedback.textContent = limitsResult.ok ? 'Quotas actualisés' : 'Quotas indisponibles';
+      return;
+    }
     if (!dataResult.ok) throw dataResult.error;
     const codex = dataResult.refresh?.codex;
     const opencode = dataResult.refresh?.opencode;
@@ -917,12 +824,14 @@ window.addEventListener('scroll', () => {
 }, { passive: true });
 document.addEventListener('visibilitychange', () => {
   if (document.hidden) return;
-  loadLimits();
+  if (!dashboard.visible()) return;
+  dashboard.refreshLimits();
+  if (!dashboard.active()) return;
   loadActivityWeek();
   clearTimeout(visibilityTimer);
   visibilityTimer = setTimeout(requestRefresh, 300);
 });
-window.addEventListener('focus', () => loadLimits());
+window.addEventListener('focus', () => { if (dashboard.visible()) dashboard.refreshLimits(); });
 applyTheme(themePreference);
 $('#theme').addEventListener('change', () => {
   themePreference = $('#theme').value;
@@ -957,8 +866,8 @@ const bindDisplayLimit = (id, key, assign, fallback = 5) => {
 bindDisplayLimit('#skills-limit', skillsLimitPreferenceKey, (value) => { skillsLimit = value; });
 bindDisplayLimit('#model-limit', modelLimitPreferenceKey, (value) => { modelLimit = value; });
 bindDisplayLimit('#project-limit', projectLimitPreferenceKey, (value) => { projectLimit = value; }, 4);
-bindOpenPreference('#sessions-panel', 'usage-monitor-panel-sessions');
-$('#sessions-panel').addEventListener('toggle', () => { if ($('#sessions-panel').open) load(); });
+
+
 bindOpenPreference('#agents-panel', agentsPanelPreferenceKey);
 bindOpenPreference('#skills-panel', skillsPanelPreferenceKey);
 const normalizeRate = (input) => {
@@ -1012,4 +921,20 @@ $('#update').onclick = async () => {
     location.reload();
   } catch (error) { alert(error.message); button.disabled = false; button.textContent = '↓ Nouvelle version'; }
 };
-setPeriod(); updateTokenThresholdState(); watchTips(); load().then(requestRefresh); loadLimits(); checkVersion().then(checkUpdate); setInterval(checkUpdate, 300000); setInterval(() => { if (document.hidden || scrolling) { refreshQueued = true; return; } requestRefresh(); loadLimits(); checkVersion(); }, 60000);
+setPeriod();
+updateTokenThresholdState();
+watchTips();
+const dashboard = createDashboard({
+  forecastLabel,
+  onTheme(theme) { themePreference = theme; applyTheme(theme); },
+  onTab() { load().then(requestRefresh); },
+});
+dashboard.start();
+checkVersion().then(checkUpdate);
+setInterval(checkUpdate, 300000);
+setInterval(() => {
+  if (!dashboard.active()) return;
+  if (document.hidden || scrolling) { refreshQueued = true; return; }
+  requestRefresh();
+  checkVersion();
+}, 60000);

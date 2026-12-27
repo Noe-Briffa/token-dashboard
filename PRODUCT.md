@@ -6,18 +6,11 @@ product
 
 ## Users
 
-Développeurs et équipes techniques qui utilisent Codex ou OpenCode et veulent
-comprendre leur activité, leurs tokens et leurs coûts sans envoyer leurs
-données vers un service externe. L'usage se fait principalement en revue
-rapide sur écran large, puis en vérification détaillée dans les sessions.
+Les développeurs qui utilisent Codex ou OpenCode veulent surveiller leurs quotas sans interrompre leur travail. Le volet Windows répond au besoin immédiat. La vue détaillée permet ensuite de comprendre une variation de consommation.
 
 ## Product Purpose
 
-Token Dashboard transforme les sessions locales Codex et OpenCode en une vue
-fiable de consommation. Le produit doit permettre de répondre rapidement à
-trois questions : combien ai-je utilisé, où part le coût, et quelles sessions
-expliquent ce résultat. La confiance vient de données explicables, de filtres
-prévisibles et de calculs qui restent locaux.
+Token Dashboard sépare les quotas du forfait, les volumes de tokens et les coûts API estimés. Les journaux et les conversations sont analysés localement. Les quotas viennent du service Codex. L’historique indique quand les relevés manquent.
 
 ## Brand Personality
 

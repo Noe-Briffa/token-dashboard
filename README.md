@@ -1,12 +1,12 @@
 # Token Dashboard
 
-Token Dashboard suit localement la consommation de Codex et d’OpenCode. Il s’ouvre sur les sept derniers jours de Codex. Le filtre de plateforme permet aussi de consulter OpenCode ou les deux sources ensemble. Le serveur Node.js écoute sur `127.0.0.1` et stocke les agrégats dans SQLite.
+Token Dashboard suit localement la consommation de Codex et d’OpenCode. Sous Windows, le volet initial affiche les quotas Codex. L’onglet Activité couvre les sept derniers jours par défaut. Le filtre de plateforme permet aussi de consulter OpenCode ou les deux sources ensemble. Le serveur Node.js écoute sur `127.0.0.1` et stocke les agrégats dans SQLite.
 
 ## Installer sous Windows 64 bits
 
 [Télécharger Token Dashboard pour Windows](https://github.com/Noe-Briffa/token-dashboard/releases/latest/download/Token-Dashboard-Windows-x64.exe) · [Notes de version et somme SHA-256](https://github.com/Noe-Briffa/token-dashboard/releases/latest)
 
-Lance l’installateur Tauri. Node.js est inclus. L’installateur n’est pas signé. Lors du premier démarrage, laisse la collecte des archives se terminer avant de comparer les périodes.
+Lance l’installateur Tauri. Node.js est inclus. L’installateur n’est pas signé. Ouvre Activité et laisse la première collecte des archives se terminer avant de comparer les périodes.
 
 ## Démarrer depuis le code source
 
@@ -40,7 +40,16 @@ Pour développer ou compiler l’application, installe les dépendances avec `np
 npm run tauri:dev
 ```
 
-Fermer la fenêtre arrête le serveur et conserve l’icône dans la zone de notification. Le menu contextuel permet de rouvrir le dashboard ou de quitter complètement l'application.
+Un clic gauche sur les trois barres bleues près de l’heure ouvre le volet des quotas. Pour le masquer, appuie sur Échap ou clique à l’extérieur. Le clic droit donne accès aux quatre formats et à la commande Quitter.
+
+- **Volet compact**. Consulte les fenêtres de quota communiquées par Codex et leurs échéances. Lorsqu’une seule fenêtre est disponible, le volet affiche aussi la projection.
+- **Panneau latéral**. Le bouton de panneau ajoute un graphique. Sélectionne « 5 h » ou « 7 j » pour changer de série.
+- **Mini-widget**. La punaise garde les jauges disponibles au premier plan. Déplace la fenêtre par son en-tête. Clique sur une jauge pour en voir le détail.
+- **Analyse**. « Voir l’historique » ouvre les quotas sur 24 heures, 7 jours ou 30 jours. Les barres hachurées indiquent des périodes sans mesure. Les onglets Activité, Conversations et Réglages donnent accès aux données et aux préférences.
+
+Dans Réglages, tu peux choisir le thème, le format au lancement, le démarrage discret avec Windows et un raccourci global. Les notifications de seuil et de risque d’épuisement sont facultatives. Pour recevoir les alertes quand la fenêtre est masquée, active aussi le suivi en arrière-plan.
+
+La fermeture masque la fenêtre et garde le serveur local en mémoire. La collecte périodique des journaux est suspendue hors des onglets d’analyse de l’activité. Si le suivi des quotas est activé, une demande reste possible toutes les cinq minutes en arrière-plan. Utilise Quitter pour arrêter l’application et le serveur.
 
 Pour générer l'installateur :
 
@@ -84,7 +93,7 @@ Si un tag existe déjà sans release, ouvre **Actions**, puis **Publication Wind
 
 - La période principale couvre aujourd’hui, 7, 14, 30, 90, 180 ou 365 jours, ou un intervalle personnalisé. Les jours sont calculés dans le fuseau `Europe/Paris`.
 - « Conversations et sous-agents » donne accès à toutes les conversations de la période. Recherche un titre, un projet, un identifiant ou un surnom. Déplie la ligne pour comparer les appels, les modèles, les tokens, leur part et le coût API estimé de chaque agent. Le total inclut déjà les sous-agents. La recherche locale conserve le total de la conversation, alors que les filtres généraux recalculent les totaux.
-- Les légendes permettent de filtrer par modèle, projet ou agent. La valeur initiale du seuil est zéro. Les éléments sous le seuil restent inclus dans « Autres ».
+- Les classements permettent de filtrer par modèle, projet ou agent. Dans Activité, la mesure « Hors cache » retire les lectures en cache du graphique et du classement. Les coûts API restent calculés sur la consommation complète. La valeur initiale du seuil est zéro. Les éléments sous le seuil restent inclus dans « Autres ».
 - La carte d’activité et le tableau des agents ont chacun une navigation par semaine. Le temps actif est une estimation fondée sur les intervalles entre relevés. Seuls les appels explicites aux skills OpenCode sont disponibles.
 - Les limites Codex affichent les fenêtres disponibles. Les quotas sont conservés en cache pendant cinq minutes après un succès. Le bouton « Actualiser » force une nouvelle demande. L’historique conserve trente jours.
 - La projection utilise la baisse du quota sur la fenêtre en cours. Elle compare le rythme mesuré au rythme permettant de tenir jusqu’au renouvellement. Selon le résultat, elle indique une heure d’épuisement probable ou le pourcentage qui resterait au renouvellement. Les prévisions dépendent de la poursuite du même rythme.

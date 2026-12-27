@@ -1,0 +1,331 @@
+// Une case par intervalle de temps. Ne jamais inventer un relevé pendant une interruption.
+export function quotaBuckets(points, key, now, days, count) {
+  const span = days * 86400000;
+  const start = now - span;
+  const bins = Array.from({length: count}, (_, i) => ({ time: start + span * i / count, value: null }));
+  for (const point of points) {
+    const time = Date.parse(point.t);
+    const value = point[key];
+    if (!Number.isFinite(time) || time < start || time > now || !Number.isFinite(value)) continue;
+    const bin = bins[Math.min(count - 1, Math.floor((time - start) / span * count))];
+    if (time >= bin.time) {
+      bin.time = time;
+      bin.value = Math.max(0, Math.min(100, value));
+    }
+  }
+  return bins;
+}
+
+export function availableQuota(limits, selected) {
+  if (!limits.primary && limits.secondary) return 1;
+  if (!limits.secondary && limits.primary) return 0;
+  return selected;
+}
+
+export function quotaWarnings(previous, current, prefs) {
+  if (current?.status !== 'connected' || !previous) return [];
+  const warnings = [];
+  for (const [key, name] of [['primary','5 h'],['secondary','7 j']]) {
+    const before = previous[key], after = current[key];
+    if (!after?.resetsAt || before?.resetsAt !== after.resetsAt) continue;
+    const threshold = [5,10,20].find(n => before.remaining > n && after.remaining <= n);
+    if (prefs.alerts && threshold) warnings.push(`${name} · ${Math.round(after.remaining)} % restants`);
+    else if (prefs.predict && after.forecast?.exhaustsAt && !before.forecast?.exhaustsAt && after.remaining > 0) {
+      warnings.push(`${name} · Épuisement estimé le ${dateTime(after.forecast.exhaustsAt)}`);
+    }
+  }
+  return warnings;
+}
+
+const $ = selector => document.querySelector(selector);
+const dateTime = t => new Date(t).toLocaleString('fr-FR', { day:'numeric', month:'short', hour:'2-digit', minute:'2-digit' });
+const clock = t => new Date(t).toLocaleTimeString('fr-FR', { hour:'2-digit', minute:'2-digit' });
+const icon = {
+  pin:'M15 3l6 6-2 2-1.6-.4-4.1 4.1-.6 3.9-7.3-7.3 3.9-.6 4.1-4.1L13 5zM9 15l-6 6',
+  unpin:'M3 3l18 18M9 15l-6 6M13 6l2-3 6 6-3 2-1 1m-6-3-2 2-4 1 7 7 1-4',
+  open:'M9 5H5a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-5M10 14 21 3m-8 0h8v8',
+  close:'M5 5l14 14m0-14L5 19', back:'M20 12H4m7-7-7 7 7 7',
+  side:'M4 4h16v16H4zM14 4v16', refresh:'M20 11a8 8 0 1 0-1.8 6M20 4v7h-7'
+};
+function button(view, glyph, label) {
+  return `<button type="button" class="icon" data-view="${view}" aria-label="${label}" title="${label}"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="${icon[glyph]}"/></svg></button>`;
+}
+const logo = '<span class="logo" aria-hidden="true"><i></i><i></i><i></i></span>';
+const messages = {
+  auth_expired:'Session expirée. Relance Codex.', not_connected:'Connecte ton compte dans Codex.',
+  not_applicable:'Quota indisponible avec une clé API.', network:'Hors ligne', rate_limited:'Limite de requêtes atteinte.',
+  service:'Service indisponible', empty:'Aucun quota communiqué.', loading:'Chargement des quotas…'
+};
+function resetInfo(item, index) {
+  if (!item?.resetsAt) return 'Échéance inconnue';
+  const minutes = Math.ceil((Date.parse(item.resetsAt) - Date.now()) / 60000);
+  if (minutes <= 0) return 'En attente du renouvellement';
+  if (!index && minutes <= 360) {
+    return 'Réinitialisation dans ' + (minutes < 60 ? minutes + ' min' : Math.floor(minutes/60) + ' h ' + String(minutes%60).padStart(2,'0'));
+  }
+  return 'Réinitialisation le ' + dateTime(item.resetsAt);
+}
+function meter(item, i, mini) {
+  const available = Number.isFinite(item?.remaining);
+  const remaining = available ? Math.round(item.remaining) : 0;
+  const tag = mini ? 'button' : 'div';
+  const name = (mini ? ['5 h','7 j'] : ['5 heures','7 jours'])[i];
+  return `<${tag} class="meter ${available && remaining <= 20 ? 'low' : ''}" ${mini ? 'data-detail="'+i+'"' : ''}>
+    <span class="q-row"><b>${name}</b><strong>${available ? remaining+' %'+(mini?'':' restants') : 'N/D'}</strong></span>
+    <span class="track"><i style="width:${remaining}%"></i></span>
+    ${mini ? '' : '<small>' + (available ? resetInfo(item,i) : 'Quota indisponible') + '</small>'}</${tag}>`;
+}
+function selector(which, compact) {
+  return '<div class="segments" role="group" aria-label="Fenêtre de quota">' + (compact ? ['5 h','7 j'] : ['5 heures','7 jours'])
+    .map((label,i)=>`<button data-window="${i}" aria-pressed="${i===which}">${label}</button>`).join('') + '</div>';
+}
+
+function chart(history, limits, which, days, compact, failed) {
+  const key = which ? 's' : 'p', current = limits[which ? 'secondary' : 'primary'];
+  const points = [...history];
+  if (current && limits.fetchedAt) points.push({ t:limits.fetchedAt, [key]:current.remaining });
+  const now = Date.now(), bins = quotaBuckets(points,key,now,days,compact?42:60);
+  const measured = bins.filter(b=>b.value!==null);
+  if (failed || measured.length < 2) {
+    const note = failed ? 'Historique indisponible. Réessaie dans un instant.' : measured.length ? 'Premier relevé disponible. Le graphique apparaîtra au prochain intervalle.' : 'Aucun relevé sur cette période.';
+    return `<div class="q-empty">${note}</div>`;
+  }
+  const bars = bins.map(({time,value},i)=>{
+    const label = dateTime(time)+' · '+(value===null?'Aucun relevé':Math.round(value)+' % restants');
+    return `<button tabindex="${i===bins.length-1?0:-1}" aria-label="${label}" class="${value===null?'gap':''}"><i style="height:${value===null?100:Math.max(value,.7)}%"></i></button>`;
+  }).join('');
+  const axis = compact?'':[100,50,0].map((n,i)=>`<span class="tick" style="top:${i*50}%">${n} %</span>`).join('');
+  const stamp = days===1 ? clock : t => new Date(t).toLocaleDateString('fr-FR',{day:'numeric',month:'short'});
+  return `<div class="q-chart"><div class="plot" role="group" aria-label="Quota restant, navigation avec les flèches">${axis}${bars}</div>
+    <div class="q-axis"><span>${days===1?'Il y a 24 h':'Il y a '+days+' j'}</span><span>${stamp(now-days*43200000)}</span><span>${stamp(now)}</span></div>
+    <div class="readout" aria-live="polite">${measured.length<bins.length?'Hachures · aucun relevé':'Survole une barre pour voir le relevé'}</div></div>`;
+}
+
+export function createDashboard({ forecastLabel, onTab, onTheme }) {
+  const native = Boolean(window.tdNative);
+  document.documentElement.classList.toggle('native', native);
+  const invoke = async (action,value=null) => native ? window.__TAURI_INTERNALS__.invoke('desktop',{action,value}) : null;
+  let mode = 'hidden', tab = 'quotas', which = 0, days = 1;
+  let limits = {status:'loading'}, history = [], historyError = false, previous, prefs = {};
+  let lastCheck = 0, pending, started = false;
+  const status = text => { $('#pref-status').textContent = text; };
+  const problem = e => { console.error(e); status('Action Windows impossible. '+String(e)); };
+  function renderLimits() {
+    if (mode==='hidden') return;
+    const mini = mode==='mini', side = mode==='side', full = mode==='analysis';
+    const target = full ? $('#limits') : $('#compact');
+    const active = [limits.primary,limits.secondary], selected = active[which];
+    const valid = limits.status==='connected', note = valid?'':messages[limits.status]||'Service indisponible';
+    const time = limits.fetchedAt ? (Date.now()-Date.parse(limits.fetchedAt)>86400000 ? dateTime(limits.fetchedAt):clock(limits.fetchedAt)) : '';
+    const single = active.filter(Boolean).length === 1;
+    const gauges = active.map((item, i) => item || !single ? meter(item,i,mini) : '').join('');
+    const chooseWindow = compact => single
+      ? '<small class="q-window">' + (which ? 'Quota 7 jours' : 'Quota 5 heures') + '</small>'
+      : selector(which,compact);
+    const projection = single && !mini && valid && selected
+      ? '<div class="q-preview"><b>Projection</b>' + forecastLabel(selected) + '</div>' : '';
+    const close = native ? button('hidden','close','Masquer') : '';
+    const focus = target.contains(document.activeElement) ? document.activeElement : null;
+    const oldIndex = Array.from(target.querySelectorAll('.plot button')).indexOf(focus);
+    if (mini) {
+      target.innerHTML = `<div class="widget"><div class="q-row drag"><b>${logo}Codex <small>${valid?'Restant':time?'Hors ligne':'Indisponible'}</small></b><div class="tools">${button('flyout','unpin','Revenir au volet')}${close}</div></div>
+        <div class="pair">${gauges}</div></div>`;
+    } else if (!full) {
+      const pin = native ? button('mini','pin','Épingler le mini-widget') : '';
+      const historyPanel = side ? `<section class="mini-history"><div class="q-row"><b>Quota restant</b>${chooseWindow(true)}</div>${chart(history,limits,which,which?7:1,true,historyError)}</section>`:'';
+      target.innerHTML = `<div class="q-row caption"><b>${logo}Codex</b><div class="tools">${pin}${side?button('flyout','back','Revenir au volet'):button('side','side','Afficher le panneau latéral')}${button('analysis','open','Ouvrir l’analyse')}${close}</div></div>
+        <div class="meters">${active.some(Boolean)?gauges+projection:'<p class="q-empty">'+note+'</p>'}</div>
+        ${historyPanel}<div class="q-row q-foot"><button data-view="history">Voir l’historique ↗</button><small title="${note}">${time?(valid?'À ':'Hors ligne · ')+time:''}</small>${button('refresh','refresh','Actualiser les quotas')}</div>`;
+    } else {
+      target.innerHTML = `<div class="q-row quota-head"><div><h2>Quota restant</h2><p>Codex · ${days===1?'Dernières 24 heures':days+' derniers jours'}</p></div>${chooseWindow(false)}</div>
+        <div class="q-row current-quota"><div><strong class="${selected?.remaining<=20?'low':''}">${selected?Math.round(selected.remaining)+' %':'N/D'}</strong>
+        <p>${selected?resetInfo(selected,which):valid?'Fenêtre indisponible':''}</p></div>
+        <select id="q-period" aria-label="Période de l’historique">${[1,7,30].map(d=>'<option value="'+d+'" '+(days===d?'selected':'')+'>'+(d===1?'24 heures':d+' jours')+'</option>').join('')}</select></div>
+        ${note?'<p class="quota-note">'+note+'</p>':''}
+        ${chart(history,limits,which,days,false,historyError)}
+        <div class="q-summary"><small>${time?'Dernier relevé à '+time:'Aucun relevé récent'}</small>${valid&&selected?forecastLabel(selected):''}</div>`;
+    }
+    if (full && limits.plan) {
+      const caption = target.querySelector('.quota-head p');
+      caption.textContent = caption.textContent.replace('Codex ·', 'Codex ' + limits.plan + ' ·');
+    }
+    if (oldIndex>=0) target.querySelectorAll('.plot button')[oldIndex]?.focus({preventScroll:true});
+    else if (focus?.id==='q-period') $('#q-period')?.focus({preventScroll:true});
+    else if (focus?.dataset.window) target.querySelector('[data-window="'+focus.dataset.window+'"]')?.focus({preventScroll:true});
+    else if (focus?.dataset.view) target.querySelector('[data-view="'+focus.dataset.view+'"]')?.focus({preventScroll:true});
+  }
+  async function refreshLimits(force=false) {
+    if (pending) return pending;
+    const now = Date.now();
+    if (!force && now-lastCheck < 60000) {return {ok:limits.status==='connected'};}
+    pending = (async()=>{
+      try {
+        const response = await fetch('/api/limits'+(force?'?force=1':''));
+        if (!response.ok) throw new Error('Quotas indisponibles');
+        limits = await response.json();
+        if (limits.status==='connected') {
+          const warnings = quotaWarnings(previous,limits,prefs);
+          if (warnings.length) invoke('alert',warnings.join(' · ')).catch(problem);
+          previous=limits;
+        }
+      } catch {
+        limits={...limits,status:'network'};
+      }
+      const nextWindow = availableQuota(limits, which);
+      if (nextWindow !== which) { which = nextWindow; days = which ? 7 : 1; }
+      lastCheck=Date.now();
+      const label = [limits.primary,limits.secondary]
+        .map((item,i) => item ? `${i?'7 j':'5 h'} · ${Math.round(item.remaining)} % restants` : '')
+        .filter(Boolean).join(' | ');
+      const time = limits.fetchedAt ? ' · '+dateTime(limits.fetchedAt) : '';
+      invoke('tooltip',`Codex · ${label}${time}${limits.status==='connected'?'':' · Indisponible'}`).catch(problem);
+      renderLimits();
+      try {
+        const response = await fetch('/api/limits/history?days=30');
+        if(!response.ok) throw new Error();
+        history=(await response.json()).points;
+        historyError=false;
+      } catch {historyError=true;}
+      renderLimits();
+      return {ok:limits.status==='connected',limits};
+    })().finally(()=>{pending=null;});
+    return pending;
+  }
+
+  function setTab(key) {
+    tab=key;
+    document.body.dataset.tab=key;
+    for (const b of document.querySelectorAll('#views button')) b.setAttribute('aria-pressed',String(b.dataset.tab===key));
+    $('#shared').hidden=!['activity','conversations'].includes(key);
+    $('#limits').hidden=key!=='quotas';
+    $('#activity-view').hidden=key!=='activity';
+    $('#conversation-view').hidden=key!=='conversations';
+    $('#settings-view').hidden=key!=='settings';
+    $('#sessions-panel').open=key==='conversations';
+    $('#status').hidden=key==='quotas';
+    $('#metric').parentElement.hidden=key==='conversations';
+    $('#min-tokens').parentElement.hidden=key==='conversations';
+    window.scrollTo(0,0);
+    if(key==='quotas')renderLimits();
+    else onTab(key);
+  }
+
+  function display(next) {
+    mode=next;
+    document.body.dataset.view=next;
+    $('#compact').hidden=next==='analysis'||next==='hidden';
+    $('#tooltip').hidden=true;
+    if (mode==='hidden') return;
+    if (mode==='analysis') setTab(tab);
+    else renderLimits();
+    refreshLimits();
+  }
+  async function show(next) {
+    if (next==='refresh') {
+      const currentStatus = $('#compact .q-foot small');
+      if (currentStatus) currentStatus.textContent='Actualisation…';
+      return refreshLimits(true);
+    }
+    if (next==='history') {tab='quotas';next='analysis';}
+    if (native) await invoke('show',next);
+    else display(next);
+  }
+  function markBar(el) {
+    const plot=el.closest('.q-chart');
+    plot.querySelector('.readout').textContent=el.getAttribute('aria-label');
+  }
+  for(const name of ['pointerover','focusin']) document.addEventListener(name,e=>{
+    const bar=e.target.closest('.plot button');
+    if(bar)markBar(bar);
+  });
+  document.addEventListener('keydown',e=>{
+    if(e.key==='Escape' && mode!=='analysis' && native) show('hidden').catch(problem);
+    if (!e.target.matches('.plot button')) return;
+    const bars=Array.from(e.target.parentNode.querySelectorAll('button')),i=bars.indexOf(e.target);
+    const target={ArrowLeft:i-1,ArrowRight:i+1,Home:0,End:bars.length-1}[e.key];
+    if(target===undefined)return;
+    e.preventDefault();
+    if(bars[target]){e.target.tabIndex=-1; bars[target].tabIndex=0;bars[target].focus();}
+  });
+  document.addEventListener('click',e=>{
+    const b=e.target.closest('button');
+    if (!b) return;
+    const d=b.dataset;
+    if (d.view) show(d.view).catch(problem);
+    if (d.tab) setTab(d.tab);
+    if (d.window!==undefined || d.detail!==undefined) {
+      which=Number(d.window??d.detail);
+      days=which?7:1;
+      if(d.detail!==undefined) show('side').catch(problem);
+      else {
+        renderLimits();
+        $(`${mode==='analysis'?'#limits':'#compact'} [data-window="${which}"]`)?.focus({preventScroll:true});
+      }
+    }
+    if (d.rank) {
+      for (const el of document.querySelectorAll('[data-rank]')) el.setAttribute('aria-pressed',String(el===b));
+      for(const [i,panel] of document.querySelectorAll('.donuts article').entries()) panel.hidden=['model','agent','project'][i]!==d.rank;
+    }
+  });
+  $('#more-filters').onclick=()=>{
+    $('#advanced').hidden=!$('#advanced').hidden;
+    $('#more-filters').setAttribute('aria-expanded',String(!$('#advanced').hidden));
+  };
+  document.addEventListener('change',e=>{
+    if(e.target.id==='q-period'){days=Number(e.target.value);renderLimits();$('#q-period').focus({preventScroll:true});}
+  });
+  $('#compact').addEventListener('pointerdown',e=>{
+    if(native && e.button===0 && e.target.closest('.drag') && !e.target.closest('button')){
+      invoke('drag').then(()=>invoke('save')).catch(problem);
+    }
+  });
+  $('#rank-switch button').click();
+  async function start(){
+    if(native){
+      try {
+        const state=await invoke('ready');
+        prefs={...state.prefs,autostart:state.autostart};
+        onTheme(prefs.theme);
+        $('#windows-prefs').hidden=false;
+        for(const el of document.querySelectorAll('#windows-prefs input,#windows-prefs select,#theme')){
+          const key=el.id,field=el.type==='checkbox'?'checked':'value';
+          el[field]=prefs[key];
+          el.addEventListener('change',async()=>{
+            const value=el[field];
+            try {
+              await invoke('preference',{key,value});
+              prefs[key]=value;
+              status('Préférence enregistrée.');
+            } catch(error) {
+              el[field]=prefs[key];
+              if(key==='theme')onTheme(prefs.theme);
+              problem(error);
+            }
+          });
+        }
+        // Le focus de la fenêtre native passe à WebView2 pendant le démarrage.
+        // Seule une perte de focus durable du document ferme le volet.
+        window.addEventListener('blur', () => {
+          setTimeout(() => {
+            if (['flyout','side'].includes(mode) && !document.hasFocus()) show('hidden').catch(problem);
+          }, 120);
+        });
+        window.tdShow = display;
+        display(state.mode);
+      } catch(error) {
+        problem(error);
+        display('analysis');
+        $('#status').hidden=false;
+        $('#status').textContent='Connexion à Windows indisponible';
+      }
+    } else display('analysis');
+    started=true;
+  }
+  setInterval(()=>{
+    if(!started)return;
+    if(mode==='hidden'||document.hidden){
+      if(prefs.monitor && Date.now()-lastCheck>=300000 && !['auth_expired','not_connected','not_applicable'].includes(limits.status))refreshLimits();
+    } else refreshLimits();
+  },30000);
+  return { start, setTab, refreshLimits, active:()=>mode==='analysis' && tab!=='quotas', visible:()=>mode!=='hidden' };
+}

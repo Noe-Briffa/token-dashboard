@@ -1,13 +1,27 @@
 <!doctype html>
 <html lang="fr">
 <head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="theme-color" content="#f2f0e9"><link rel="icon" type="image/svg+xml" href="/favicon.svg"><title>Token Dashboard</title><link rel="stylesheet" href="/style.css"></head>
-<body>
-  <header><div class="brand-lockup"><p class="eyebrow">SUIVI LOCAL</p><h1>Token Dashboard</h1><p id="status">Chargement…</p></div><div class="header-actions"><button id="update" hidden data-tip="Nouvelle version disponible sur GitHub, cliquer pour la télécharger et l’installer">↓ Nouvelle version</button><select id="theme" aria-label="Thème"><option value="system">Système</option><option value="light">Clair</option><option value="dark">Sombre</option></select><button id="refresh">Actualiser</button><span id="refresh-feedback" class="refresh-feedback" aria-live="polite"></span></div></header>
+<body data-view="analysis" data-tab="quotas">
+  <aside id="compact" hidden aria-label="Quotas Codex"></aside>
+  <header>
+    <div class="brand-lockup"><h1><span class="logo" aria-hidden="true"><i></i><i></i><i></i></span>Token Dashboard</h1><p id="status">Suivi local</p></div>
+    <div class="header-actions">
+      <button id="update" hidden>Nouvelle version</button><span id="refresh-feedback" class="refresh-feedback" aria-live="polite"></span>
+      <button id="refresh">Actualiser</button>
+      <button id="compact-toggle" data-view="flyout" title="Afficher le volet compact">Volet compact</button>
+    </div>
+  </header>
+  <nav id="views" aria-label="Navigation principale">
+    <button data-tab="quotas" aria-pressed="true">Quotas</button><button data-tab="activity">Activité</button>
+    <button data-tab="conversations">Conversations</button><button data-tab="settings">Réglages</button>
+  </nav>
   <main>
+    <section id="limits" aria-label="Quotas Codex"></section>
+    <div id="shared" hidden>
     <section class="toolbar panel" aria-label="Filtres">
       <div class="filters">
         <label>Plateforme<select id="platform"><option value="codex" selected>Codex</option><option value="opencode">OpenCode</option><option value="">Toutes les plateformes</option></select></label>
-        <label>Agent<select id="agent"><option value="">Tous les agents</option></select></label>
+
         <label>Période<select id="period">
           <option value="1">Aujourd’hui</option><option value="7" selected>7 derniers jours</option>
           <option value="14">14 derniers jours</option><option value="30">30 derniers jours</option>
@@ -16,18 +30,26 @@
         </select></label>
         <label hidden>Du<input id="from" type="date" disabled></label>
         <label hidden>Au<input id="to" type="date" disabled></label>
-        <label>Mesure<select id="metric"><option value="total">Tokens</option><option value="cost">Coût API estimé</option></select></label>
-        <label>Seuil des graphiques (M tokens)<input id="min-tokens" type="number" min="0" step="0.1" value="0" data-tip="Regroupe les valeurs sous ce seuil dans Autres. 1 = un million de tokens."></label>
-        <input type="hidden" id="cost-mode" value="api_cost">
+        <label>Mesure<select id="metric"><option value="total">Tokens totaux</option><option value="net">Hors cache</option><option value="cost">Coût API estimé</option></select></label>
+        <button id="more-filters" aria-expanded="false" aria-controls="advanced">Filtres</button>
+        <div id="advanced" hidden><label>Agent<select id="agent"><option value="">Tous les agents</option></select></label>
+        <label>Seuil des classements (M tokens)<input id="min-tokens" type="number" min="0" step="0.1" value="0" data-tip="Regroupe les valeurs sous ce seuil dans Autres. 1 = un million de tokens."></label>
+        </div><input type="hidden" id="cost-mode" value="api_cost">
         <input type="hidden" id="model"><input type="hidden" id="project">
       </div>
       <div id="active-filters" aria-live="polite"></div>
     </section>
-    <section class="metrics" id="metrics"></section>
-    <section class="limits panel" id="limits" aria-live="polite"></section>
-    <section class="donuts"><article class="panel"><div class="panel-head donut-panel-head"><div class="donut-heading"><h2>Utilisation par modèle</h2><span id="model-limit-summary" class="muted"></span></div><div class="donut-controls"><label for="model-limit">Afficher</label><input id="model-limit" type="number" min="1" max="100" value="5" inputmode="numeric" aria-label="Nombre de modèles à afficher"><span class="muted">modèles</span></div></div><div id="model-donut" class="donut-wrap"></div></article><article class="panel"><div class="panel-head"><h2 id="breakdown-title">Utilisation par agent</h2></div><div id="platform-donut" class="donut-wrap"></div></article><article class="panel"><div class="panel-head donut-panel-head"><div class="donut-heading"><h2>Utilisation par projet</h2><span id="project-limit-summary" class="muted"></span></div><div class="donut-controls"><label for="project-limit">Afficher</label><input id="project-limit" type="number" min="1" max="100" value="4" inputmode="numeric" aria-label="Nombre de projets à afficher"><span class="muted">projets</span></div></div><div id="project-donut" class="donut-wrap"></div></article></section>
+    </div>
+    <div id="activity-view" hidden>
+      <section class="metrics" id="metrics"></section>
+      <section class="panel"><div class="panel-head"><h2 id="daily-title">Tokens par jour</h2><div class="panel-controls"><span id="chart-annotation">Coût API au-dessus</span><select id="chart-granularity" aria-label="Granularité du graphique"><option value="auto">Auto</option><option value="day">Jour</option><option value="week">Semaine</option><option value="month">Mois</option></select><span id="daily-range">7 derniers jours</span></div></div><div id="chart" class="chart"></div><div id="adtention-earnings" class="adtention-earnings" hidden></div></section>
+    <section class="donuts"><div class="segments" id="rank-switch" role="group" aria-label="Répartition"><button data-rank="model" aria-pressed="true">Modèles</button><button data-rank="agent">Agents</button><button data-rank="project">Projets</button></div><article class="panel"><div class="panel-head donut-panel-head"><div class="donut-heading"><h2>Utilisation par modèle</h2><span id="model-limit-summary" class="muted"></span></div><div class="donut-controls"><label for="model-limit">Afficher</label><input id="model-limit" type="number" min="1" max="100" value="5" inputmode="numeric" aria-label="Nombre de modèles à afficher"><span class="muted">modèles</span></div></div><div id="model-donut" class="donut-wrap"></div></article><article class="panel"><div class="panel-head"><h2 id="breakdown-title">Utilisation par agent</h2></div><div id="platform-donut" class="donut-wrap"></div></article><article class="panel"><div class="panel-head donut-panel-head"><div class="donut-heading"><h2>Utilisation par projet</h2><span id="project-limit-summary" class="muted"></span></div><div class="donut-controls"><label for="project-limit">Afficher</label><input id="project-limit" type="number" min="1" max="100" value="4" inputmode="numeric" aria-label="Nombre de projets à afficher"><span class="muted">projets</span></div></div><div id="project-donut" class="donut-wrap"></div></article></section>
      <section class="panel"><div class="panel-head"><h2>Répartition des tokens</h2><span class="muted">Codex inclut le raisonnement dans le prix de sortie</span></div><div id="split-bar"></div><div id="split-legend" class="split-legend"></div><div id="split-costbar"></div></section>
-      <section class="panel"><div class="panel-head"><h2 id="daily-title">Tokens par jour</h2><div class="panel-controls"><span id="chart-annotation">Coût API au-dessus</span><select id="chart-granularity" aria-label="Granularité du graphique"><option value="day">Jour</option><option value="week">Semaine</option><option value="month">Mois</option></select><span id="daily-range">7 derniers jours</span></div></div><div id="chart" class="chart"></div><div id="adtention-earnings" class="adtention-earnings" hidden></div></section>
+      <section class="panel activity-panel"><div class="panel-head activity-head"><div><h2>Activité par jour et heure</h2><span id="activity-range" class="muted">Cette semaine</span></div><div class="activity-controls"><button id="activity-prev" type="button" aria-label="Semaine précédente">←</button><button id="activity-current" type="button">Cette semaine</button><button id="activity-next" type="button" aria-label="Semaine suivante">→</button></div></div><div id="activity-summary" class="muted activity-summary">Tokens utilisés · Europe/Paris</div><div id="activity-heatmap" class="activity-heatmap-wrap"></div><div id="activity-legend" class="activity-legend" aria-label="Échelle en tokens par cellule"></div></section>
+        <details class="panel collapsible-panel agents-panel" id="agents-panel"><summary>Agents par jour <span id="agents-summary" class="muted">Temps actif estimé et appels</span><span id="agents-range" class="muted"></span></summary><div class="agents-controls-row"><div class="activity-controls"><button id="agents-prev" type="button" aria-label="Semaine précédente">←</button><button id="agents-current" type="button">Cette semaine</button><button id="agents-next" type="button" aria-label="Semaine suivante">→</button></div></div><div id="agent-daily" class="agent-daily"></div></details>
+        <details class="panel collapsible-panel skills-panel" id="skills-panel"><summary>Skills OpenCode <span id="skills-summary" class="muted">Appels au tool skill</span><span id="skills-source-meta" class="muted skill-source-meta">Les instructions globales ne sont pas comptées</span><span id="skills-range" class="muted"></span></summary><div class="skills-controls"><label for="skills-limit">Afficher</label><input id="skills-limit" type="number" min="1" max="100" value="5" inputmode="numeric" aria-label="Nombre de skills à afficher" data-tip="Affiche les skills les plus utilisés sur la période sélectionnée"><span class="muted">skills</span></div><div id="skill-daily" class="skill-daily"></div></details>
+    </div>
+    <div id="conversation-view" hidden>
     <details class="panel" id="sessions-panel">
       <summary>Conversations et sous-agents <span id="session-summary">Détail de la consommation</span></summary>
       <div class="conversation-controls">
@@ -48,10 +70,25 @@
         <button id="session-prev" type="button">Précédent</button><button id="session-next" type="button">Suivant</button>
       </div>
     </details>
-      <section class="panel activity-panel"><div class="panel-head activity-head"><div><h2>Activité par jour et heure</h2><span id="activity-range" class="muted">Cette semaine</span></div><div class="activity-controls"><button id="activity-prev" type="button" aria-label="Semaine précédente">←</button><button id="activity-current" type="button">Cette semaine</button><button id="activity-next" type="button" aria-label="Semaine suivante">→</button></div></div><div id="activity-summary" class="muted activity-summary">Tokens utilisés · Europe/Paris</div><div id="activity-heatmap" class="activity-heatmap-wrap"></div><div id="activity-legend" class="activity-legend" aria-label="Échelle en tokens par cellule"></div></section>
-        <details class="panel collapsible-panel agents-panel" id="agents-panel"><summary>Agents par jour <span id="agents-summary" class="muted">Temps actif estimé et appels</span><span id="agents-range" class="muted"></span></summary><div class="agents-controls-row"><div class="activity-controls"><button id="agents-prev" type="button" aria-label="Semaine précédente">←</button><button id="agents-current" type="button">Cette semaine</button><button id="agents-next" type="button" aria-label="Semaine suivante">→</button></div></div><div id="agent-daily" class="agent-daily"></div></details>
-        <details class="panel collapsible-panel skills-panel" id="skills-panel"><summary>Skills OpenCode <span id="skills-summary" class="muted">Appels au tool skill</span><span id="skills-source-meta" class="muted skill-source-meta">Les instructions globales ne sont pas comptées</span><span id="skills-range" class="muted"></span></summary><div class="skills-controls"><label for="skills-limit">Afficher</label><input id="skills-limit" type="number" min="1" max="100" value="5" inputmode="numeric" aria-label="Nombre de skills à afficher" data-tip="Affiche les skills les plus utilisés sur la période sélectionnée"><span class="muted">skills</span></div><div id="skill-daily" class="skill-daily"></div></details>
+    </div>
+    <div id="settings-view" hidden>
+      <section class="panel preferences">
+        <h2>Apparence</h2>
+        <label>Thème<select id="theme"><option value="system">Système</option><option value="light">Clair</option><option value="dark">Sombre</option></select></label>
+        <div id="windows-prefs" hidden>
+          <h2>Windows</h2>
+          <label>Au lancement<select id="launch"><option value="flyout">Volet compact</option><option value="side">Panneau latéral</option><option value="mini">Mini-widget épinglé</option><option value="analysis">Analyse</option><option value="hidden">Icône seule</option></select></label>
+          <label>Démarrer discrètement avec Windows<input id="autostart" type="checkbox"></label>
+          <label>Raccourci global du volet<select id="shortcut"><option value="">Désactivé</option><option>Ctrl+Alt+T</option><option>Ctrl+Shift+F12</option><option>Alt+Shift+Q</option></select></label>
+          <label>Actualiser les quotas en arrière-plan<input id="monitor" type="checkbox"></label>
+          <p class="muted">Une demande toutes les cinq minutes, même quand la fenêtre est masquée. Les journaux attendent l’ouverture des analyses.</p>
+          <label>Notifications à 20, 10 et 5 % restants<input id="alerts" type="checkbox"></label>
+          <label>Alerte si le quota risque de s’épuiser avant le renouvellement<input id="predict" type="checkbox"></label>
+          <p id="pref-status" role="status" class="muted"></p>
+        </div>
+      </section>
       <details class="panel" id="prices-panel"><summary>Prix des modèles <span>USD / million tokens</span></summary><p class="muted settings-note">Coût API estimé hors abonnement. GPT-6.3 Astra et GPT-6.2 Sol dans Codex utilisent les tarifs Standard. Au-delà de 272 000 tokens d’entrée par appel, les prix d’entrée et de cache sont doublés, celui de sortie est multiplié par 1,5. Hors modes accélérés et écritures de cache. Une ligne à zéro indique un tarif manquant, sauf pour les modèles gratuits identifiés par le suffixe -free.</p><form id="pricing"><div class="table-wrap"><table><thead><tr><th>Plateforme</th><th>Couleur</th><th>Modèle</th><th>Input</th><th>Cache</th><th>Output</th><th>Reasoning</th></tr></thead><tbody id="pricing-rows"></tbody></table></div><div class="pricing-actions"><button type="submit">Enregistrer prix</button><span id="pricing-feedback" class="action-feedback" aria-live="polite"></span></div></form></details>
     <section class="sources panel"><h2>Sources</h2><div id="sources"></div></section>
+    </div>
   </main><div id="tooltip" role="tooltip" hidden></div><script type="module" src="/app.js"></script>
 </body></html>
