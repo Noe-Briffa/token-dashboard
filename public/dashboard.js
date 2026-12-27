@@ -140,13 +140,7 @@ function cycleHistory(item) {
   </section>`;
 }
 
-function stripHistory(history, which) {
-  const bins = quotaBuckets(history, which?'s':'p', Date.now(), which?7:1, 24);
-  if (!bins.some(b=>b.value!==null)) return '';
-  return '<span class="strip-history" aria-hidden="true">'+bins.map(b=>'<i style="height:'+(b.value==null?0:Math.max(b.value,4))+'%"></i>').join('')+'</span>';
-}
-
-function quotaStrip(item, which, valid, note, history, minimal) {
+function quotaStrip(item, which, valid, note, minimal) {
   const remaining = item ? `${Math.round(item.remaining)} % restants` : 'Indisponible';
   const f = item?.forecast;
   const estimate = !valid ? note : item.remaining === 0 ? 'Quota épuisé'
@@ -157,11 +151,10 @@ function quotaStrip(item, which, valid, note, history, minimal) {
   const short = valid && f?.exhaustsAt && item.remaining > 0 ? 'Fin prévue '+stamp(f.exhaustsAt)
     : valid && f && item.remaining > 0 ? 'Solde prévu '+Math.round(f.atReset)+' %' : estimate;
   return `<div class="strip q-row${minimal?' minimal':''}">
-    <button data-view="side" class="strip-info" title="${estimate} · ${recharge}">
+    <button data-view="side" class="strip-info" ${minimal ? 'title="'+estimate+' · '+recharge+'"' : ''}>
       <b>${logo}${which?'7 j':'5 h'} · ${remaining}</b>
       <b class="${paceColor(item)}">${valid ? paceLabel(item,true) : ''}</b>
       ${quotaTrack(item,valid)}
-      ${stripHistory(history,which)}
       <small><span>${short}</span>${item?.resetsAt?'<span>Recharge '+stamp(item.resetsAt)+'</span>':''}</small>
     </button>${button('hidden','close','Masquer')}</div>`;
 }
@@ -235,7 +228,7 @@ export function createDashboard({ forecastLabel, onTab, onTheme }) {
     const focus = target.contains(document.activeElement) ? document.activeElement : null;
     const oldIndex = Array.from(target.querySelectorAll('.plot button')).indexOf(focus);
     if (mode==='strip') {
-      target.innerHTML = quotaStrip(selected, which, valid, note, history, prefs.minimal);
+      target.innerHTML = quotaStrip(selected, which, valid, note, prefs.minimal);
     } else if (mini) {
       target.innerHTML = `<div class="widget"><div class="q-row drag"><b>${logo}Codex <small>${valid?'Restant':time?'Hors ligne':'Indisponible'}</small></b><div class="tools">${button('flyout','unpin','Revenir au volet')}${close}</div></div>
         <div class="pair">${gauges}</div></div>`;
@@ -268,7 +261,7 @@ export function createDashboard({ forecastLabel, onTab, onTheme }) {
   async function readHistory() {
     if (Date.now()-lastHistory < 300000 && !historyError) return;
     try {
-      const response = await fetch('/api/limits/history?days='+(window.tdStrip?7:30));
+      const response = await fetch('/api/limits/history?days=30');
       if(!response.ok) throw new Error();
       history=(await response.json()).points;
       lastHistory=Date.now();
@@ -297,7 +290,6 @@ export function createDashboard({ forecastLabel, onTab, onTheme }) {
       if (nextWindow !== which) { which = nextWindow; days = which ? 7 : 1; }
       lastCheck=Date.now();
       if (window.tdStrip) {
-        await readHistory();
         renderLimits();
         return {ok:limits.status==='connected',limits};
       }

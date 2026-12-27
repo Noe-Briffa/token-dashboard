@@ -96,7 +96,7 @@ Si un tag existe déjà sans release, ouvre **Actions**, puis **Publication Wind
 
 ## Lire le dashboard
 
-La vue **Aujourd’hui** réunit le budget de quota d’ici minuit, la projection, la recharge et l’activité de toutes les sources. Survole le bandeau pour afficher son historique. Dans Réglages, choisis un écran ou tous les écrans, le format minimaliste et, si souhaité, le prix mensuel en dollars pour comparer les coûts dans Activité. Dans Conversations, trie par coût API pour retrouver les échanges les plus coûteux.
+La vue **Aujourd’hui** réunit le budget de quota d’ici minuit, la projection, la recharge et l’activité de toutes les sources. Clique sur le bandeau pour consulter l’historique dans le panneau latéral. Dans Réglages, choisis un écran ou tous les écrans, le format minimaliste et, si souhaité, le prix mensuel en dollars pour comparer les coûts dans Activité. Dans Conversations, trie par coût API pour retrouver les échanges les plus coûteux.
 
 Consulte [l’audit et les règles de calcul](docs/audit-0.3.0.md) pour les seuils de confiance et les limites des estimations.
 

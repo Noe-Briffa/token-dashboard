@@ -646,11 +646,7 @@ html:not(.native) body[data-view="strip"] #compact { max-width:286px; max-height
 .cycle { display:grid; grid-template-columns:1fr 1fr 68px 1.3fr; align-items:center; gap:10px; padding:8px 0; font-size:13px; }
 .cycle meter { width:100%; }
 #monthly-cost { width:115px; }
-.strip-history { grid-column:1/-1; display:none; height:14px; align-items:flex-end; gap:2px; }
-.strip-history i { flex:1; background:var(--bar); border-radius:1px; }
-#compact .strip.minimal .strip-info b:nth-child(2),#compact .strip.minimal .strip-info small,
-#compact .strip-info:is(:hover,:focus-visible):has(.strip-history) small { display:none; }
-#compact .strip-info:is(:hover,:focus-visible) .strip-history { display:flex; }
+#compact .strip.minimal .strip-info b:nth-child(2),#compact .strip.minimal .strip-info small { display:none; }
 .strip.minimal .strip-info { width:100%; }
 @media(max-width:740px) {
   .day-grid { grid-template-columns:repeat(2,minmax(0,1fr)); gap:8px; }
