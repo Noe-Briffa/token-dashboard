@@ -118,6 +118,8 @@ struct Desktop {
     anchor: Mutex<Option<(i32, i32)>>,
     ready: AtomicBool,
     strip_visible: AtomicBool,
+    #[cfg(windows)]
+    strip_worker: std::sync::OnceLock<thread::Thread>,
 }
 
 fn prefs_path(app: &AppHandle) -> Result<PathBuf, String> {
@@ -320,7 +322,7 @@ fn select_screens<T>(mut monitors: Vec<T>, selection: &str) -> Vec<T> {
 }
 
 #[cfg(windows)]
-fn watch_strip(window: WebviewWindow, url: url::Url) {
+fn watch_strip(app: AppHandle, url: url::Url) {
     use windows_sys::Win32::{
         Foundation::{HWND, POINT},
         UI::{Accessibility::*, WindowsAndMessaging::*},
@@ -363,15 +365,18 @@ fn watch_strip(window: WebviewWindow, url: url::Url) {
         });
     }
     thread::spawn(move || {
-        let app = window.app_handle().clone();
-        let mut strips = vec![window];
-        let Ok(handle) = strips[0].hwnd() else { return };
+        let state = app.state::<Desktop>();
+        let _ = state.strip_worker.set(thread::current());
         unsafe {
-            let timer = SetTimer(std::ptr::null_mut(), 0, 500, None);
             let mut msg = std::mem::zeroed();
-            while IsWindow(handle.0) != 0 {
-                if !app.state::<Desktop>().strip_visible.load(Ordering::SeqCst) {
-                    thread::sleep(std::time::Duration::from_millis(300));
+            loop {
+                while !state.strip_visible.load(Ordering::SeqCst) {
+                    thread::park();
+                }
+                let mut strips = Vec::new();
+                let timer = SetTimer(std::ptr::null_mut(), 0, 500, None);
+                if timer == 0 {
+                    state.strip_visible.store(false, Ordering::SeqCst);
                     continue;
                 }
                 let hooks = [EVENT_SYSTEM_FOREGROUND, EVENT_OBJECT_REORDER].map(|event| {
@@ -411,8 +416,12 @@ fn watch_strip(window: WebviewWindow, url: url::Url) {
                     let selection = app.state::<Desktop>().prefs.lock().unwrap().screens.clone();
                     let monitors = select_screens(monitors, &selection);
                     while strips.len() < monitors.len() {
-                        let Ok(extra) = build_strip(&app, &url, &format!("strip-{}", strips.len()))
-                        else {
+                        let label = if strips.is_empty() {
+                            "strip".to_string()
+                        } else {
+                            format!("strip-{}", strips.len())
+                        };
+                        let Ok(extra) = build_strip(&app, &url, &label) else {
                             break;
                         };
                         strips.push(extra);
@@ -446,10 +455,9 @@ fn watch_strip(window: WebviewWindow, url: url::Url) {
                     STRIPS.with(|s| s.replace(slots));
                 }
                 STRIPS.with(|s| s.borrow_mut().clear());
-                while strips.len() > 1 {
-                    if let Some(extra) = strips.pop() {
-                        let _ = extra.destroy();
-                    }
+                KillTimer(std::ptr::null_mut(), timer);
+                for strip in strips {
+                    let _ = strip.destroy();
                 }
                 for hook in hooks {
                     if !hook.is_null() {
@@ -457,7 +465,6 @@ fn watch_strip(window: WebviewWindow, url: url::Url) {
                     }
                 }
             }
-            KillTimer(std::ptr::null_mut(), timer);
         }
     });
 }
@@ -466,6 +473,12 @@ fn set_strip(app: &AppHandle, visible: bool) -> Result<(), String> {
     app.state::<Desktop>()
         .strip_visible
         .store(visible, Ordering::SeqCst);
+    #[cfg(windows)]
+    if visible {
+        if let Some(worker) = app.state::<Desktop>().strip_worker.get() {
+            worker.unpark();
+        }
+    }
     for strip in app
         .webview_windows()
         .into_values()
@@ -580,6 +593,30 @@ fn place(window: &WebviewWindow, mode: &str) -> tauri::Result<()> {
     Ok(())
 }
 
+// Older WebView2 runtimes can keep their default policy. Hidden pages still
+// need to handle quota alerts and signed updates, so do not suspend JavaScript.
+#[cfg(windows)]
+fn memory_target(window: &WebviewWindow, low: bool) {
+    use webview2_com::Microsoft::Web::WebView2::Win32::{
+        ICoreWebView2_19, COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW,
+        COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL,
+    };
+    use windows_core::Interface;
+    let _ = window.with_webview(move |webview| unsafe {
+        if let Ok(core) = webview
+            .controller()
+            .CoreWebView2()
+            .and_then(|v| v.cast::<ICoreWebView2_19>())
+        {
+            let _ = core.SetMemoryUsageTargetLevel(if low {
+                COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW
+            } else {
+                COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL
+            });
+        }
+    });
+}
+
 fn show_mode(app: &AppHandle, mode: &str) -> Result<(), String> {
     if !matches!(
         mode,
@@ -601,6 +638,10 @@ fn show_mode(app: &AppHandle, mode: &str) -> Result<(), String> {
     }
     remember_widget(&window);
     let previous = std::mem::replace(&mut *state.mode.lock().unwrap(), mode.into());
+    #[cfg(windows)]
+    if mode != previous {
+        memory_target(&window, mode == "hidden");
+    }
     let result = (|| -> tauri::Result<()> {
         if mode != "hidden" && (previous != mode || mode == "side") {
             place(&window, mode)?;
@@ -622,7 +663,8 @@ fn show_mode(app: &AppHandle, mode: &str) -> Result<(), String> {
 
 fn build_strip(app: &AppHandle, parsed: &url::Url, label: &str) -> Result<WebviewWindow, String> {
     let strip_origin = parsed.origin();
-    let strip_builder = WebviewWindowBuilder::new(app, label, WebviewUrl::External(parsed.clone()));
+    let page = parsed.join("/strip.html").map_err(|e| e.to_string())?;
+    let strip_builder = WebviewWindowBuilder::new(app, label, WebviewUrl::External(page));
     #[cfg(windows)]
     let strip_builder = strip_builder.transparent(true);
     let strip = strip_builder
@@ -635,10 +677,12 @@ fn build_strip(app: &AppHandle, parsed: &url::Url, label: &str) -> Result<Webvie
         .always_on_top(true)
         .skip_taskbar(true)
         .inner_size(286., 48.)
-        .on_navigation(move |next| next.origin() == strip_origin && next.path() == "/")
+        .on_navigation(move |next| next.origin() == strip_origin && next.path() == "/strip.html")
         .initialization_script("window.tdNative=true;window.tdStrip=true;")
         .build()
         .map_err(|e| e.to_string())?;
+    #[cfg(windows)]
+    memory_target(&strip, true);
     let owner = app.clone();
     strip.on_window_event(move |event| {
         if let WindowEvent::CloseRequested { api, .. } = event {
@@ -658,9 +702,10 @@ fn open_window(app: &AppHandle, url: &str) -> Result<(), String> {
     }
     let origin = parsed.origin();
     *app.state::<Desktop>().origin.lock().unwrap() = origin.ascii_serialization();
-    let strip = build_strip(app, &parsed, "strip")?;
+    #[cfg(not(windows))]
+    build_strip(app, &parsed, "strip")?;
     #[cfg(windows)]
-    watch_strip(strip, parsed.clone());
+    watch_strip(app.clone(), parsed.clone());
     let builder = WebviewWindowBuilder::new(app, "main", WebviewUrl::External(parsed));
     #[cfg(windows)]
     let builder = builder.transparent(true);
@@ -917,6 +962,7 @@ fn start_server(app: &AppHandle) -> Result<(), String> {
     #[cfg(windows)]
     command.creation_flags(0x08000000);
     let mut child = command
+        .arg("--optimize-for-size")
         .arg(script)
         .env("AI_USAGE_TRAY", "1")
         .current_dir(&root)

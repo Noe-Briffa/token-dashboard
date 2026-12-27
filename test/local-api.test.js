@@ -12,6 +12,12 @@ test('local dashboard isolates requests and serves the lightweight home view', a
   const {startServer,stopServer}=await import('../src/server.js');
   const {url}=await startServer({port:0});
   t.after(async()=>{ await stopServer(); rmSync(dir,{recursive:true,force:true}); });
+  const strip = await fetch(url+'/strip.html');
+  assert.equal(strip.status,200);
+  const html = await strip.text();
+  assert.match(html,/<script type="module" src="\/dashboard\.js"><\/script>/);
+  assert.doesNotMatch(html,/<script(?![^>]*\bsrc=)/);
+  assert.doesNotMatch(html,/app\.js|activity-view|settings-view/);
   const result=await fetch(url+'/api/today');
   assert.equal(result.status,200);
   assert.equal(result.headers.get('cross-origin-resource-policy'),'same-origin');

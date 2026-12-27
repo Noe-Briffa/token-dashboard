@@ -304,7 +304,7 @@ export function createDashboard({ onTab, onTheme }) {
   const historyDays = () => mode==='analysis' && days>30 ? days : 30;
   const cacheKey = () => JSON.stringify([limits.plan,historyDays()]);
   let lastCheck = 0, pending, started = false;
-  const status = text => { $('#pref-status').textContent = text; };
+  const status = text => { if (!window.tdStrip) $('#pref-status').textContent = text; };
   const problem = e => { console.error(e); status('Action Windows impossible. '+String(e)); };
   function renderLimits() {
     if (mode==='hidden') return;
@@ -312,6 +312,12 @@ export function createDashboard({ onTab, onTheme }) {
     const target = full ? $('#limits') : $('#compact');
     const active = [limits.primary,limits.secondary], selected = active[which];
     const valid = limits.status==='connected', note = valid?'':messages[limits.status]||'Service indisponible';
+    if (mode==='strip') {
+      const focused = target.contains(document.activeElement) && document.activeElement.dataset.view;
+      target.innerHTML = quotaStrip(selected, which, valid, note, prefs.minimal);
+      if (focused) target.querySelector('[data-view="'+focused+'"]')?.focus({preventScroll:true});
+      return;
+    }
     const time = limits.fetchedAt ? (Date.now()-Date.parse(limits.fetchedAt)>86400000 ? dateTime(limits.fetchedAt):clock(limits.fetchedAt)) : '';
     if (full && tab === 'today') {
       const day=$('#day-quota');
@@ -332,9 +338,7 @@ export function createDashboard({ onTab, onTheme }) {
     const strip = native ? button('strip','strip','Afficher dans la barre des tâches') : '';
     const focus = target.contains(document.activeElement) ? document.activeElement : null;
     const oldIndex = Array.from(target.querySelectorAll('.plot button')).indexOf(focus);
-    if (mode==='strip') {
-      target.innerHTML = quotaStrip(selected, which, valid, note, prefs.minimal);
-    } else if (mini) {
+    if (mini) {
       target.innerHTML = `<div class="widget"><div class="q-row drag"><b>${logo}Codex <small>${valid?'Restant':time?'Hors ligne':'Indisponible'}</small></b><div class="tools">${button('flyout','unpin','Revenir au volet')}${close}</div></div>
         <div class="pair">${gauges}</div></div>`;
     } else if (!full) {
@@ -475,7 +479,7 @@ export function createDashboard({ onTab, onTheme }) {
     mode=next;
     document.body.dataset.view=next;
     $('#compact').hidden=next==='analysis'||next==='hidden';
-    $('#tooltip').hidden=true;
+    if (!window.tdStrip) $('#tooltip').hidden=true;
     if (mode==='hidden') return;
     if (mode==='analysis') setTab(tab);
     else renderLimits();
@@ -543,6 +547,18 @@ export function createDashboard({ onTab, onTheme }) {
       for(const [i,panel] of document.querySelectorAll('.donuts article').entries()) panel.hidden=['model','agent','project'][i]!==d.rank;
     }
   });
+  const accent = $('#accent');
+  const applyAccent = value => {
+    const color = ['blue','orange','violet'].includes(value) ? value : 'blue';
+    if (accent) accent.value = color;
+    document.documentElement.dataset.accent = color;
+  };
+  let lastTick = Date.now();
+  setInterval(tick,30000);
+  window.addEventListener('online',tick);
+  window.addEventListener('pageshow',tick);
+  if (window.tdStrip) return { start };
+
   $('#more-filters').onclick=()=>{
     $('#advanced').hidden=!$('#advanced').hidden;
     $('#more-filters').setAttribute('aria-expanded',String(!$('#advanced').hidden));
@@ -562,11 +578,6 @@ export function createDashboard({ onTab, onTheme }) {
     }
   });
   $('#rank-switch button').click();
-  const accent = $('#accent');
-  const applyAccent = value => {
-    accent.value = ['blue','orange','violet'].includes(value) ? value : 'blue';
-    document.documentElement.dataset.accent = accent.value;
-  };
   if (!native) {
     try { applyAccent(localStorage.getItem('usage-monitor-accent')); } catch {}
   }
@@ -633,6 +644,11 @@ export function createDashboard({ onTab, onTheme }) {
         display(state.mode);
       } catch(error) {
         problem(error);
+        if (window.tdStrip) {
+          $('#compact').hidden=false;
+          $('#compact').textContent='Connexion à Windows indisponible';
+          return;
+        }
         display('analysis');
         $('#status').hidden=false;
         $('#status').textContent='Connexion à Windows indisponible';
@@ -640,7 +656,6 @@ export function createDashboard({ onTab, onTheme }) {
     } else display('analysis');
     started=true;
   }
-  let lastTick = Date.now();
   function tick() {
     if (!started) return;
     const now = Date.now(), age = now-lastCheck;
@@ -654,8 +669,13 @@ export function createDashboard({ onTab, onTheme }) {
       refreshLimits();
     }
   }
-  setInterval(tick,30000);
-  window.addEventListener('online',tick);
-  window.addEventListener('pageshow',tick);
   return { start, setTab, refreshLimits, active:()=>mode==='analysis' && tab!=='quotas', visible:()=>mode!=='hidden' };
+}
+
+if (globalThis.window?.tdNative && window.tdStrip && location.pathname === '/strip.html') {
+  createDashboard({
+    onTheme(theme) {
+      document.documentElement.style.colorScheme = theme === 'system' ? 'light dark' : theme;
+    }
+  }).start();
 }

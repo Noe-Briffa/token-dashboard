@@ -1,26 +1,47 @@
-param([ValidateRange(5,600)][int]$Seconds=30)
+param([ValidateRange(5,600)][int]$Seconds=30, [int]$RootId)
 $ErrorActionPreference='Stop'
-$root=Get-Process ai-usage-monitor-tauri
+$root=if($RootId){Get-Process -Id $RootId}else{Get-Process ai-usage-monitor-tauri}
 if(@($root).Count -ne 1){throw 'Une seule instance doit être en cours.'}
-$all=Get-CimInstance Win32_Process -Property ProcessId,ParentProcessId
-$ids=@($root.Id)
-do {
-    $children=@($all|Where-Object {$_.ParentProcessId -in $ids -and $_.ProcessId -notin $ids})
-    $ids+=@($children|ForEach-Object {$_.ProcessId})
-} while ($children.Count)
-$processes=Get-Process -Id $ids
-$cpu=($processes|Measure-Object -Property CPU -Sum).Sum
+$previous=@{}
+$cpu=0
+$changes=0
 $clock=[Diagnostics.Stopwatch]::StartNew()
-$memory=for($i=0;$i -lt $Seconds;$i++){
-    Start-Sleep -Seconds 1
-    foreach($p in $processes){$p.Refresh();if($p.HasExited){throw "Échantillon interrompu par la fermeture d’un processus."}}
-    ($processes|Measure-Object -Property PrivateMemorySize64 -Sum).Sum / 1MB
+$memory=for($i=0;$i -le $Seconds;$i++){
+    $delay=1000*$i-$clock.ElapsedMilliseconds
+    if($delay -gt 0){Start-Sleep -Milliseconds $delay}
+    $all=Get-CimInstance Win32_PerfRawData_PerfProc_Process -Property IDProcess,CreatingProcessID,WorkingSetPrivate,PrivateBytes,PercentProcessorTime
+    if($root.HasExited){throw 'La fenêtre de test a quitté.'}
+    $ids=@($root.Id)
+    do {
+        $children=@(foreach($p in $all){if($p.CreatingProcessID -in $ids -and $p.IDProcess -notin $ids){$p.IDProcess}})
+        $ids+=$children
+    } while($children.Count)
+    $current=@{}
+    $private=$resident=0L
+    foreach($p in $all){
+        if($p.IDProcess -notin $ids){continue}
+        $private+=$p.PrivateBytes
+        $resident+=$p.WorkingSetPrivate
+        $key=[int]$p.IDProcess
+        $current[$key]=[long]$p.PercentProcessorTime
+        if($previous.ContainsKey($key)){$cpu+=[math]::Max(0L,($current[$key]-$previous[$key]))}
+        elseif($i){$changes++}
+    }
+    if(!$current.ContainsKey($root.Id)){throw 'Compteurs du processus principal indisponibles.'}
+    if(!$i){$start=$clock.Elapsed.TotalSeconds}
+    else {
+        $changes+=@($previous.Keys | Where-Object { !$current.ContainsKey($_) }).Count
+        [pscustomobject]@{Private=$private/1MB; Resident=$resident/1MB}
+    }
+    $previous=$current
 }
-$elapsed=$clock.Elapsed.TotalSeconds
+$elapsed=$clock.Elapsed.TotalSeconds-$start
 [pscustomobject]@{
     Version=$root.ProductVersion
     ProcessCount=$ids.Count
+    ProcessChanges=$changes
     Seconds=[math]::Round($elapsed,2)
-    PrivateMiB=[math]::Round(($memory|Measure-Object -Average).Average,1)
-    PercentOneCore=[math]::Round(100*(($processes|Measure-Object CPU -Sum).Sum-$cpu)/$elapsed,3)
-} | Format-List
+    PrivateMiB=[math]::Round(($memory|Measure-Object Private -Average).Average,2)
+    ResidentMiB=[math]::Round(($memory|Measure-Object Resident -Average).Average,2)
+    PercentOneCore=[math]::Round(100*$cpu/1e7/$elapsed,3)
+}

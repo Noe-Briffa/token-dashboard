@@ -529,6 +529,7 @@ const server = http.createServer(async (req, res) => {
     }
     if (url.pathname === '/favicon.svg') return sendFile(res, path.join(root, 'assets', 'logo.svg'));
     if (url.pathname === '/') return sendFile(res, path.join(publicDir, 'index.html'));
+    if (url.pathname === '/strip.html') return sendFile(res, path.join(publicDir, 'strip.html'));
     if (url.pathname === '/dashboard.js') return sendFile(res, path.join(publicDir, 'dashboard.js'));
     if (url.pathname === '/app.js') return sendFile(res, path.join(publicDir, 'app.js'));
     if (url.pathname === '/style.css') return sendFile(res, path.join(publicDir, 'style.css'));

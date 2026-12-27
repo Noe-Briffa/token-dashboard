@@ -19,7 +19,7 @@ dependencies = [
 
 [[package]]
 name = "ai-usage-monitor-tauri"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "serde",
  "serde_json",
@@ -31,6 +31,8 @@ dependencies = [
  "tauri-plugin-single-instance",
  "tauri-plugin-updater",
  "url",
+ "webview2-com",
+ "windows-core",
  "windows-sys 0.61.2",
 ]
 
