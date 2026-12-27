@@ -84,6 +84,7 @@ struct Preferences {
     alerts: bool,
     predict: bool,
     theme: String,
+    accent: String,
     pinned: Option<(i32, i32)>,
 }
 impl Default for Preferences {
@@ -95,6 +96,7 @@ impl Default for Preferences {
             alerts: false,
             predict: false,
             theme: "system".into(),
+            accent: "blue".into(),
             pinned: None,
         }
     }
@@ -160,10 +162,11 @@ fn place(window: &WebviewWindow, mode: &str) -> tauri::Result<()> {
     let scale = monitor.scale_factor();
     let px = |v: f64| (v * scale).round() as i32;
     let (w, h) = match mode {
-        "side" => (320., 506.),
+        "side" => (320., 494.),
         "mini" => (248., 88.),
+        "strip" => (316., 54.),
         "analysis" => (880., 556.),
-        _ => (352., 290.),
+        _ => (332., 278.),
     };
     let full = mode == "analysis";
     let x = area.position.x;
@@ -193,6 +196,8 @@ fn place(window: &WebviewWindow, mode: &str) -> tauri::Result<()> {
         )
     } else if mode == "mini" {
         pinned.unwrap_or((x + aw as i32 - width - pad, y + pad))
+    } else if mode == "strip" {
+        (x + pad, y + ah as i32 - height - pad)
     } else {
         let near = anchor
             .map(|p| p.0 - width / 2)
@@ -217,7 +222,10 @@ fn place(window: &WebviewWindow, mode: &str) -> tauri::Result<()> {
 }
 
 fn show_mode(app: &AppHandle, mode: &str) -> Result<(), String> {
-    if !matches!(mode, "flyout" | "side" | "mini" | "analysis" | "hidden") {
+    if !matches!(
+        mode,
+        "flyout" | "side" | "mini" | "strip" | "analysis" | "hidden"
+    ) {
         return Err("Vue inconnue".into());
     }
     let state = app.state::<Desktop>();
@@ -259,7 +267,7 @@ fn open_window(app: &AppHandle, url: &str) -> Result<(), String> {
     let window = WebviewWindowBuilder::new(app, "main", WebviewUrl::External(parsed))
         .title("Token Dashboard")
         .visible(false)
-        .inner_size(352., 290.)
+        .inner_size(332., 278.)
         .decorations(false)
         .resizable(false)
         .skip_taskbar(true)
@@ -286,10 +294,16 @@ fn change_preference(app: &AppHandle, key: &str, v: Value) -> Result<(), String>
     let value = v.as_str().unwrap_or("");
     let flag = || v.as_bool().ok_or("Valeur invalide");
     match key {
-        "launch" if matches!(value, "flyout" | "side" | "mini" | "analysis" | "hidden") => {
+        "launch"
+            if matches!(
+                value,
+                "flyout" | "side" | "mini" | "strip" | "analysis" | "hidden"
+            ) =>
+        {
             prefs.launch = value.into()
         }
         "theme" if matches!(value, "system" | "light" | "dark") => prefs.theme = value.into(),
+        "accent" if matches!(value, "blue" | "orange" | "violet") => prefs.accent = value.into(),
         "monitor" => prefs.monitor = flag()?,
         "alerts" => prefs.alerts = flag()?,
         "predict" => prefs.predict = flag()?,
@@ -517,6 +531,7 @@ fn main() {
                 .text("flyout", "Afficher les quotas")
                 .text("side", "Panneau latéral")
                 .text("mini", "Épingler le mini-widget")
+                .text("strip", "Afficher le bandeau en bas à gauche")
                 .text("analysis", "Ouvrir l’analyse")
                 .separator()
                 .text("quit", "Quitter")

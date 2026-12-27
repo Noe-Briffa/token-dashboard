@@ -65,13 +65,56 @@ function resetInfo(item, index) {
   }
   return 'Réinitialisation le ' + dateTime(item.resetsAt);
 }
-function meter(item, i, mini) {
+// La largeur de la colonne peut changer, le montant reste affiché pour chaque période active.
+export function barAnnotation(isTokens, tokenTotal, apiValue) {
+  if (!tokenTotal) return '';
+  return isTokens ? apiValue : tokenCompact.format(tokenTotal);
+}
+const tokenCompact = new Intl.NumberFormat('fr-FR', { notation: 'compact', maximumFractionDigits: 1 });
+
+export function tokenParts(s) {
+  const parts = [
+    ['Entrée', 'input', Math.max(0, Number(s.input || 0) - Number(s.codex_cached || 0)), 'var(--bar)'],
+    ['Cache', 'cached', Number(s.cached || 0), 'var(--ink-muted)'],
+    ['Sortie', 'output', Number(s.output || 0) + Math.max(0, Number(s.reasoning || 0) - Number(s.codex_reasoning || 0)), 'var(--accent)']
+  ];
+  return parts.map(([label, key, tokens, color]) => [
+    label, key, tokens, color, Number(s[key + '_api_cost'] || 0) + (key === 'output' ? Number(s.reasoning_api_cost || 0) : 0)
+  ]);
+}
+
+export function paceLabel(item, compact = false) {
+  if (!item?.pace) return '';
+  const delta = Math.round(item.pace.delta * 10) / 10;
+  if (!delta) return 'Dans le rythme';
+  const amount = Math.abs(delta).toLocaleString('fr-FR', {maximumFractionDigits: 1});
+  if (compact) return `${amount} pt${Math.abs(delta)>1?'s':''} ${delta > 0 ? 'd’avance' : 'de retard'}`;
+  return `Consommation ${delta > 0 ? 'en avance' : 'en retard'} de ${amount} point${Math.abs(delta)>1?'s':''}`;
+}
+
+function quotaStrip(item, which, valid, note) {
+  const name = which ? '7 j' : '5 h';
+  const remaining = item ? `${Math.round(item.remaining)} %` : 'N/D';
+  const f = item?.forecast;
+  const estimate = !valid ? note : item?.remaining === 0 ? 'Quota épuisé'
+    : !f ? 'Projection en attente' : f.exhaustsAt ? `Épuisement le ${dateTime(f.exhaustsAt)}`
+    : `À la remise à zéro · ${Math.round(f.atReset)} %`;
+  const pace = valid ? paceLabel(item, true) : '';
+  return `<div class="strip q-row">
+    <button data-view="side" class="strip-info" title="Afficher le panneau latéral">
+      <b>${logo}${name} · ${remaining} restants</b>
+      <b class="${item?.pace?.delta>0?'fast':''}">${pace}</b>
+      <small>${estimate}</small>
+    </button>${button('hidden','close','Masquer')}</div>`;
+}
+
+function meter(item, i, mini, showPace) {
   const available = Number.isFinite(item?.remaining);
   const remaining = available ? Math.round(item.remaining) : 0;
   const tag = mini ? 'button' : 'div';
   const name = (mini ? ['5 h','7 j'] : ['5 heures','7 jours'])[i];
   return `<${tag} class="meter ${available && remaining <= 20 ? 'low' : ''}" ${mini ? 'data-detail="'+i+'"' : ''}>
-    <span class="q-row"><b>${name}</b><strong>${available ? remaining+' %'+(mini?'':' restants') : 'N/D'}</strong></span>
+    <span class="q-row"><b>${name}</b>${showPace && item?.pace ? '<small class="'+(item.pace.delta>0?'fast':'')+'">'+paceLabel(item,true)+'</small>' : ''}<strong>${available ? remaining+' %'+(mini?'':' restants') : 'N/D'}</strong></span>
     <span class="track"><i style="width:${remaining}%"></i></span>
     ${mini ? '' : '<small>' + (available ? resetInfo(item,i) : 'Quota indisponible') + '</small>'}</${tag}>`;
 }
@@ -118,16 +161,18 @@ export function createDashboard({ forecastLabel, onTab, onTheme }) {
     const valid = limits.status==='connected', note = valid?'':messages[limits.status]||'Service indisponible';
     const time = limits.fetchedAt ? (Date.now()-Date.parse(limits.fetchedAt)>86400000 ? dateTime(limits.fetchedAt):clock(limits.fetchedAt)) : '';
     const single = active.filter(Boolean).length === 1;
-    const gauges = active.map((item, i) => item || !single ? meter(item,i,mini) : '').join('');
+    const gauges = active.map((item, i) => item || !single ? meter(item,i,mini,valid && !mini && !single) : '').join('');
     const chooseWindow = compact => single
       ? '<small class="q-window">' + (which ? 'Quota 7 jours' : 'Quota 5 heures') + '</small>'
       : selector(which,compact);
     const projection = single && !mini && valid && selected
-      ? '<div class="q-preview"><b>Projection</b>' + forecastLabel(selected) + '</div>' : '';
+      ? '<div class="q-preview"><div class="q-row"><b>Projection</b><b class="'+(selected.pace?.delta>0?'fast':'')+'">'+paceLabel(selected,true)+'</b></div>' + forecastLabel(selected) + '</div>' : '';
     const close = native ? button('hidden','close','Masquer') : '';
     const focus = target.contains(document.activeElement) ? document.activeElement : null;
     const oldIndex = Array.from(target.querySelectorAll('.plot button')).indexOf(focus);
-    if (mini) {
+    if (mode==='strip') {
+      target.innerHTML = quotaStrip(selected, which, valid, note);
+    } else if (mini) {
       target.innerHTML = `<div class="widget"><div class="q-row drag"><b>${logo}Codex <small>${valid?'Restant':time?'Hors ligne':'Indisponible'}</small></b><div class="tools">${button('flyout','unpin','Revenir au volet')}${close}</div></div>
         <div class="pair">${gauges}</div></div>`;
     } else if (!full) {
@@ -177,8 +222,12 @@ export function createDashboard({ forecastLabel, onTab, onTheme }) {
       const label = [limits.primary,limits.secondary]
         .map((item,i) => item ? `${i?'7 j':'5 h'} · ${Math.round(item.remaining)} % restants` : '')
         .filter(Boolean).join(' | ');
+      const selected = limits[which ? 'secondary' : 'primary'];
+      const f = selected?.forecast;
+      const trend = !f || limits.status!=='connected' ? '' : ' · '+paceLabel(selected,true)
+        + (f.exhaustsAt?' · Épuisement le '+dateTime(f.exhaustsAt):' · Solde prévu '+Math.round(f.atReset)+' %');
       const time = limits.fetchedAt ? ' · '+dateTime(limits.fetchedAt) : '';
-      invoke('tooltip',`Codex · ${label}${time}${limits.status==='connected'?'':' · Indisponible'}`).catch(problem);
+      invoke('tooltip',`Codex · ${label}${trend}${time}${limits.status==='connected'?'':' · Indisponible'}`).catch(problem);
       renderLimits();
       try {
         const response = await fetch('/api/limits/history?days=30');
@@ -280,14 +329,27 @@ export function createDashboard({ forecastLabel, onTab, onTheme }) {
     }
   });
   $('#rank-switch button').click();
+  const accent = $('#accent');
+  const applyAccent = value => {
+    accent.value = ['blue','orange','violet'].includes(value) ? value : 'blue';
+    document.documentElement.dataset.accent = accent.value;
+  };
+  if (!native) {
+    try { applyAccent(localStorage.getItem('usage-monitor-accent')); } catch {}
+  }
+  accent.addEventListener('change',()=>{
+    applyAccent(accent.value);
+    if (!native) try { localStorage.setItem('usage-monitor-accent', accent.value); } catch {}
+  });
   async function start(){
     if(native){
       try {
         const state=await invoke('ready');
         prefs={...state.prefs,autostart:state.autostart};
         onTheme(prefs.theme);
+        applyAccent(prefs.accent);
         $('#windows-prefs').hidden=false;
-        for(const el of document.querySelectorAll('#windows-prefs input,#windows-prefs select,#theme')){
+        for(const el of document.querySelectorAll('#windows-prefs input,#windows-prefs select,#theme,#accent')){
           const key=el.id,field=el.type==='checkbox'?'checked':'value';
           el[field]=prefs[key];
           el.addEventListener('change',async()=>{
@@ -299,6 +361,7 @@ export function createDashboard({ forecastLabel, onTab, onTheme }) {
             } catch(error) {
               el[field]=prefs[key];
               if(key==='theme')onTheme(prefs.theme);
+              if(key==='accent')applyAccent(prefs.accent);
               problem(error);
             }
           });

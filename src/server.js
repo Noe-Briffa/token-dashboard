@@ -5,7 +5,7 @@ import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { collectCodexLimits, collectCodexAsync, collectOpenCodeAsync, collectOpenCodeSkillsAsync, defaultCodexRoot, forecastLimits, openDatabase, recordLimitsHistory } from './collector.js';
-import { DatabaseSync } from 'node:sqlite';
+import { openCodexState, projectResolver } from './projects.js';
 import { defaultDataDirectory, mergeLegacyData } from './storage.js';
 
 const root = path.resolve(fileURLToPath(new URL('..', import.meta.url)));
@@ -84,7 +84,10 @@ async function adtentionBalance() {
   return adtentionCache.value;
 }
 function subscriptionEnabled() { return db.prepare("SELECT value FROM app_settings WHERE key='openai_subscription'").get()?.value === 'true'; }
-const normalizedProjectSql = "LOWER(REPLACE(COALESCE(s.project, ''), char(92), '/'))";
+let resolveProject;
+db.function('current_project', (platform, id, original) => resolveProject(platform, id, original));
+const projectSql = 'current_project(s.platform, s.id, s.project)';
+const normalizedProjectSql = `LOWER(REPLACE(COALESCE(${projectSql}, ''), char(92), '/'))`;
 const generalProjectSql = `(${normalizedProjectSql} = 'c:/users/noebr' OR ${normalizedProjectSql} = 'c:/users/noebr/documents/opencode' OR ${normalizedProjectSql} LIKE 'c:/users/noebr/documents/opencode/%')`;
 function costs() { return buildCosts(subscriptionEnabled()); }
 const parisDate = new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/Paris' });
@@ -105,7 +108,7 @@ function filters(query) {
   }
   if (query.get('project')) {
     if (query.get('project').toLocaleLowerCase('fr-FR') === 'général') clauses.push(generalProjectSql);
-    else { clauses.push('project_name(s.project) = ?'); params.push(query.get('project')); }
+    else { clauses.push(`project_name(${projectSql}) = ?`); params.push(query.get('project')); }
   }
   if (query.get('from')) { clauses.push("julianday(s.started_at) >= julianday(?)"); params.push(new Date(parisDayStart(query.get('from'))).toISOString()); }
   if (query.get('to')) { clauses.push("julianday(s.started_at) < julianday(?)"); params.push(new Date(parisDayStart(shiftDate(query.get('to'), 1))).toISOString()); }
@@ -139,7 +142,10 @@ function activityCalendar(query) {
   const requestedEnd = query.get('activityTo');
   const start = isoDate.test(requestedStart || '') ? requestedStart : currentStart;
   const end = isoDate.test(requestedEnd || '') ? requestedEnd : shiftDate(start, 6);
-  if (end < start || Date.parse(end) - Date.parse(start) >= 7 * 86400000) throw new Error('Semaine invalide');
+  const month = query.get('activityPeriod') === 'month';
+  if (month) {
+    if (!start.endsWith('-01') || !shiftDate(end, 1).endsWith('-01') || end.slice(0, 7) !== start.slice(0, 7)) throw new Error('Mois invalide');
+  } else if (end < start || Date.parse(end) - Date.parse(start) >= 7 * 86400000) throw new Error('Semaine invalide');
   return { start, end };
 }
 function agentsCalendar(query) {
@@ -262,11 +268,8 @@ function labelThreads(conversations) {
   if (!conversations.some((row) => row.platform === 'codex')) return;
   let state;
   try {
-    const home = path.dirname(defaultCodexRoot());
-    const file = fs.readdirSync(home).filter((name) => /^state_\d+\.sqlite$/.test(name))
-      .sort((a, b) => b.localeCompare(a, 'en', { numeric: true }))[0];
-    if (!file) return;
-    state = new DatabaseSync(path.join(home, file), { readOnly: true });
+    state = openCodexState(path.dirname(defaultCodexRoot()));
+    if (!state) return;
     const cols = new Set(state.prepare('PRAGMA table_info(threads)').all().map((column) => column.name));
     const title = cols.has('first_user_message') && cols.has('title')
       ? "CASE WHEN length(title) <= 140 AND title <> COALESCE(first_user_message,'') AND instr(title,char(10))=0 THEN title END"
@@ -298,7 +301,7 @@ function conversationDetails(sessions, base, params, price) {
   const bySession = new Map(sessions.map((row) => [row.session, { ...row, threads: [] }]));
   const threads = db.prepare(`
     SELECT session_key(s.platform,s.id) session, codex_thread(s.id,s.agent) thread_id, s.agent,
-      MIN(s.project) project, MAX(COALESCE(s.ended_at,s.started_at)) lastAt,
+      MIN(${projectSql}) project, MAX(COALESCE(s.ended_at,s.started_at)) lastAt,
       GROUP_CONCAT(DISTINCT s.model) models, SUM(s.model_calls) calls,
       MAX(s.model_calls=0) historical, SUM(${tokenTotal}) total, SUM(${price.api}) api_cost,
       SUM(CASE WHEN ${missingPriceCond} THEN ${tokenTotal} ELSE 0 END) missing
@@ -313,6 +316,7 @@ function conversationDetails(sessions, base, params, price) {
 }
 
 export function data(query) {
+  resolveProject = projectResolver(path.dirname(defaultCodexRoot()));
   const range = calendar(query), activityRange = activityCalendar(query), ranged = new URLSearchParams(query);
   if (!ranged.get('from')) ranged.set('from', range.start); if (!ranged.get('to')) ranged.set('to', range.end);
   const { where, params } = filters(ranged), base = selectBase(where), price = costs();
@@ -343,7 +347,7 @@ export function data(query) {
   const expanded = query.get('conversations') === '1';
   const sessions = db.prepare(`
     SELECT session_key(s.platform,s.id) session, s.platform, MIN(s.started_at) firstAt, MAX(COALESCE(s.ended_at,s.started_at)) lastAt,
-      MIN(s.project) project, GROUP_CONCAT(DISTINCT s.model) models,
+      MIN(${projectSql}) project, GROUP_CONCAT(DISTINCT s.model) models,
       SUM(s.model_calls) calls, MAX(s.platform='codex' AND s.model_calls=0) historical, SUM(${tokenTotal}) total, SUM(${price.api}) api_cost,
       SUM(CASE WHEN ${missingPriceCond} THEN ${tokenTotal} ELSE 0 END) missing
     ${base} GROUP BY session HAVING total > 0 ORDER BY total DESC, session ${expanded ? '' : 'LIMIT 10'}
@@ -353,8 +357,8 @@ export function data(query) {
   const models = db.prepare(`SELECT COALESCE(s.model,'Modèle inconnu') label, SUM(${tokenTotal}) total, SUM(s.cached_input_tokens) cache_tokens, SUM(${price.api}) api_cost, SUM(${price.paid}) paid_cost ${base} GROUP BY s.model ORDER BY total DESC`).all(...params);
   const agents = db.prepare(`SELECT s.agent label, SUM(${tokenTotal}) total, SUM(s.cached_input_tokens) cache_tokens, SUM(${price.api}) api_cost, SUM(${price.paid}) paid_cost ${base} GROUP BY s.agent ORDER BY total DESC`).all(...params);
   const platforms = db.prepare(`SELECT s.platform label, SUM(${tokenTotal}) total, SUM(s.cached_input_tokens) cache_tokens, SUM(${price.api}) api_cost, SUM(${price.paid}) paid_cost ${base} GROUP BY s.platform ORDER BY total DESC`).all(...params);
-  const projects = db.prepare(`SELECT COALESCE(s.project,'Projet inconnu') label, SUM(${tokenTotal}) total, SUM(s.cached_input_tokens) cache_tokens, SUM(${price.api}) api_cost, SUM(${price.paid}) paid_cost ${base} GROUP BY s.project ORDER BY total DESC`).all(...params);
-  const options = db.prepare('SELECT DISTINCT platform, agent, model, project FROM sessions ORDER BY platform, agent, model').all();
+  const projects = db.prepare(`SELECT COALESCE(${projectSql},'Projet inconnu') label, SUM(${tokenTotal}) total, SUM(s.cached_input_tokens) cache_tokens, SUM(${price.api}) api_cost, SUM(${price.paid}) paid_cost ${base} GROUP BY label ORDER BY total DESC`).all(...params);
+  const options = db.prepare(`SELECT DISTINCT platform, agent, model, ${projectSql} project FROM sessions s ORDER BY platform, agent, model`).all();
   const pricing = db.prepare(`SELECT p.platform, p.model, p.input_usd_per_million input_usd_per_million, p.cached_input_usd_per_million cached_input_usd_per_million, p.output_usd_per_million output_usd_per_million, p.reasoning_usd_per_million reasoning_usd_per_million, p.cache_writes_usd_per_million cache_writes_usd_per_million, p.per_minute_usd per_minute_usd, p.color color, p.updated_at updated_at FROM model_pricing p WHERE p.pricing_unit='per_1M_tokens' GROUP BY p.platform, p.model ORDER BY p.model, p.platform`).all();
   const sourceRows = db.prepare(`SELECT s.platform platform, ${sessionCount} sessions FROM sessions s GROUP BY s.platform`).all();
   const sources = [{ platform: 'codex', status: sourceState.codex.status || 'connected', sessions: sourceRows.find((row) => row.platform === 'codex')?.sessions || 0, lastRefreshAt: lastRefreshAt.codex }, { platform: 'opencode', status: sourceState.opencode.status, sessions: sourceRows.find((row) => row.platform === 'opencode')?.sessions || 0, lastRefreshAt: lastRefreshAt.opencode }];

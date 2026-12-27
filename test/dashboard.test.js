@@ -3,8 +3,96 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { openDatabase, importSessions } from '../src/collector.js';
-import { availableQuota, quotaBuckets, quotaWarnings } from '../public/dashboard.js';
+import { DatabaseSync } from 'node:sqlite';
+import { openDatabase, importSessions, forecastLimits, recordLimitsHistory } from '../src/collector.js';
+import { availableQuota, quotaBuckets, quotaWarnings, tokenParts, paceLabel, barAnnotation } from '../public/dashboard.js';
+
+test('active chart periods always keep their prices, including small amounts and unknown rates', () => {
+  for (const price of ['0,01 $', '0,00 $', '1 234,56 $*', 'N/D']) {
+    assert.equal(barAnnotation(true, 1, price), price);
+  }
+  assert.equal(barAnnotation(true, 0, '0,00 $'), '');
+  assert.equal(barAnnotation(false, 150, '0,01 $'), '150');
+});
+
+test('quota pace compares percentage points and fits all valid observations in this cycle', t => {
+  const db = openDatabase(':memory:');
+  t.after(() => db.close());
+  const at = minutes => new Date(Date.UTC(2026, 5, 1, 0, minutes)).toISOString();
+  const sample = (minutes, remaining) => ({ status:'connected', fetchedAt:at(minutes),
+    primary:{remaining, seconds:18000, resetsAt:at(300)} });
+  const early = forecastLimits(db, sample(6, 99)).primary;
+  assert.equal(early.forecast, undefined);
+  assert.equal(early.pace.delta, -1);
+  assert.match(paceLabel(early), /retard de 1 point$/);
+  for (const [time, remaining] of [[15,95],[30,95],[45,94]]) recordLimitsHistory(db, sample(time,remaining));
+  const item = forecastLimits(db, sample(60,70)).primary;
+  assert.deepEqual(item.pace, {used:30, elapsed:20, delta:10});
+  assert.equal(paceLabel(item,true),'10 pts d’avance');
+  assert.equal(item.forecast.samples, 4);
+  assert.ok(Math.abs(item.forecast.hourly - 30.4) < 1e-8);
+  assert.ok(item.forecast.exhaustsAt);
+  assert.equal(forecastLimits(db,sample(300,70)).primary.pace,undefined);
+  assert.equal(forecastLimits(db,sample(60,99)).primary.forecast,undefined);
+});
+
+test('three categories include Codex reasoning once and preserve OpenCode output costs', () => {
+  const codex = {input:100, cached:75, codex_cached:75, output:20, reasoning:15, codex_reasoning:15, output_api_cost:2};
+  assert.deepEqual(tokenParts(codex).map(part => part[2]), [25,75,20]);
+  const mixed = tokenParts({...codex, input:110, cached:78, output:24, reasoning:17, reasoning_api_cost:0.5});
+  assert.deepEqual(mixed.map(part => part[2]), [35,78,26]);
+  assert.equal(mixed[2][4], 2.5);
+});
+
+test('current Codex project roots update archived sessions, filters and calendar months without rewriting rows', async t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dashboard-roots-'));
+  const original = {...process.env};
+  Object.assign(process.env, { AI_USAGE_TRAY:'1', AI_USAGE_DATA_DIR:dir, AI_USAGE_LEGACY_DATA_DIR:dir, CODEX_HOME:dir });
+  const db = openDatabase(path.join(dir,'usage.sqlite'));
+  const state = new DatabaseSync(path.join(dir,'state_8.sqlite'));
+  state.exec(`
+    CREATE TABLE threads (id TEXT PRIMARY KEY, cwd TEXT, attached_thread_parent_id TEXT, project_id TEXT);
+    CREATE TABLE projects (id TEXT PRIMARY KEY, name TEXT);
+    CREATE TABLE project_roots (project_id TEXT, path TEXT);
+    INSERT INTO projects VALUES ('p','Studio');
+    INSERT INTO project_roots VALUES ('p','D:/new');
+    INSERT INTO threads VALUES ('a','D:/new',NULL,NULL), ('b','D:/old','a',NULL), ('c','D:/tmp',NULL,'p');
+  `);
+  const common = {platform:'codex', project:'D:/old', model:'test', agent:'Codex',input:12,total:12,modelCalls:1};
+  importSessions(db,['a~thread','b','c','unmapped'].map((id,i)=>({
+    ...common,id,sourcePath:id,startedAt:['2024-02-01T10:00:00Z','2024-02-29T10:00:00Z','2024-02-29T23:00:00Z','2024-02-02T10:00:00Z'][i]
+  })));
+  const api = await import('../src/server.js?projectHistory');
+  await api.startServer({port:0});
+  t.after(async () => {
+    await api.stopServer();
+    db.close();
+    state.close();
+    for (const key of ['AI_USAGE_TRAY','AI_USAGE_DATA_DIR','AI_USAGE_LEGACY_DATA_DIR','CODEX_HOME']) {
+      if (original[key] == null) delete process.env[key];
+      else process.env[key] = original[key];
+    }
+    fs.rmSync(dir,{recursive:true,force:true});
+  });
+  const read = (project='', activityTo='2024-02-29') => api.data(new URLSearchParams({
+    from:'2024-02-01', to:'2024-03-01', project, conversations:'1',
+    activityPeriod:'month', activityFrom:'2024-02-01', activityTo
+  }));
+  const result = read('Studio');
+  assert.equal(result.summary.total,36);
+  assert.equal(result.projects[0].label,'Studio');
+  assert.equal(result.projects[0].total,36);
+  assert.ok(result.conversations.every(row=>row.project==='Studio'));
+  assert.equal(result.activity.length,168);
+  assert.equal(result.activity.reduce((n,cell)=>n+cell.total,0),24);
+  assert.equal(read('old').summary.total,12);
+  assert.throws(()=>read('', '2024-02-28'),/Mois invalide/);
+  assert.throws(()=>read('', '2024-03-31'),/Mois invalide/);
+  state.exec("UPDATE projects SET name='Atelier'");
+  assert.equal(read('Atelier').summary.total,36);
+  assert.equal(read().summary.total,48);
+  assert.equal(db.prepare("SELECT count(*) n FROM sessions WHERE project='D:/old'").get().n,4);
+});
 
 test('quota bars use the last measurement per interval and leave actual gaps', () => {
   const end = Date.parse('2026-12-27T20:00:00Z');

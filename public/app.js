@@ -1,4 +1,4 @@
-import { createDashboard } from './dashboard.js';
+import { createDashboard, paceLabel, tokenParts, barAnnotation } from './dashboard.js';
 const number = new Intl.NumberFormat('fr-FR');
 const compact = new Intl.NumberFormat('fr-FR', { notation: 'compact', maximumFractionDigits: 1 });
 const money = new Intl.NumberFormat('fr-FR', { style: 'currency', currency: 'USD', minimumFractionDigits: 2, maximumFractionDigits: 2 });
@@ -156,6 +156,7 @@ function filterQuery() {
   for (const key of ['platform', 'agent', 'model', 'project', 'from', 'to']) if ($(`#${key}`).value) query.set(key, $(`#${key}`).value);
   if ($('#period').value !== 'custom') query.set('period', $('#period').value);
   const activityRange = selectedActivityRange();
+  query.set('activityPeriod', activityUnit);
   query.set('activityFrom', activityRange.start); query.set('activityTo', activityRange.end);
   const agentsRange = selectedAgentsRange();
   query.set('agentsFrom', agentsRange.start); query.set('agentsTo', agentsRange.end);
@@ -178,13 +179,37 @@ const readActivityWeek = () => { try { const value = sessionStorage.getItem(acti
 let activityWeekStart = readActivityWeek() || currentActivityWeek().start;
 let activityFollowsCurrent = !readActivityWeek();
 function saveActivityWeek() { try { activityFollowsCurrent ? sessionStorage.removeItem(activityPreferenceKey) : sessionStorage.setItem(activityPreferenceKey, activityWeekStart); } catch {} }
-function selectedActivityRange() { return { start: activityWeekStart, end: addDays(activityWeekStart, 6) }; }
+let activityUnit = 'week';
+let activityMonth = null;
+function parisToday() {
+  return new Intl.DateTimeFormat('en-CA', {timeZone:'Europe/Paris'}).format(new Date());
+}
+function monthStart(day, offset = 0) {
+  const d = new Date(day.slice(0, 7) + '-01T12:00:00Z');
+  d.setUTCMonth(d.getUTCMonth() + offset);
+  return dateOnly(d);
+}
+function selectedActivityRange() {
+  if (activityUnit === 'month') {
+    const start = activityMonth || monthStart(parisToday());
+    return {start, end: addDays(monthStart(start, 1), -1)};
+  }
+  return { start: activityWeekStart, end: addDays(activityWeekStart, 6) };
+}
 function formatActivityDate(value) { return new Date(`${value}T00:00:00Z`).toLocaleDateString('fr-FR', { day: 'numeric', month: 'long', year: 'numeric', timeZone: 'UTC' }); }
 function renderActivityControls(range) {
-  const current = currentActivityWeek(), selected = range || selectedActivityRange();
-  if ($('#activity-range')) $('#activity-range').textContent = `${formatActivityDate(selected.start)} → ${formatActivityDate(selected.end)}`;
-  if ($('#activity-next')) $('#activity-next').disabled = selected.start >= current.start;
-  if ($('#activity-current')) $('#activity-current').disabled = selected.start === current.start;
+  const monthly = activityUnit === 'month';
+  const selected = range || selectedActivityRange();
+  const current = monthly ? monthStart(parisToday()) : currentActivityWeek().start;
+  $('#activity-range').textContent = monthly
+    ? new Date(`${selected.start}T12:00:00Z`).toLocaleDateString('fr-FR',{month:'long',year:'numeric',timeZone:'UTC'}) + ' · jours de la semaine cumulés'
+    : `${formatActivityDate(selected.start)} au ${formatActivityDate(selected.end)}`;
+  $('#activity-next').disabled = selected.start >= current;
+  $('#activity-current').disabled = selected.start === current;
+  $('#activity-current').textContent = monthly ? 'Ce mois' : 'Cette semaine';
+  $('#activity-prev').setAttribute('aria-label', monthly ? 'Mois précédent' : 'Semaine précédente');
+  $('#activity-next').setAttribute('aria-label', monthly ? 'Mois suivant' : 'Semaine suivante');
+  for (const button of document.querySelectorAll('[data-period]')) button.setAttribute('aria-pressed',String(button.dataset.period === activityUnit));
 }
 const agentsPreferenceKey = 'usage-monitor-agents-week';
 const readAgentsWeek = () => { try { const value = sessionStorage.getItem(agentsPreferenceKey); return /^\d{4}-\d{2}-\d{2}$/.test(value || '') ? value : null; } catch { return null; } };
@@ -227,7 +252,7 @@ function renderDonut(id, totalId, rows, target) {
     const title = active ? 'Retirer le filtre' : `Filtrer par ${row.label}`;
     const attrs = row.other ? 'class="legend-other"' : `data-filter="${target}" data-value="${escape(row.label)}" aria-pressed="${Boolean(active)}" class="${active?'active':''}" data-tip="${escape(title)}"`;
     const tag = row.other ? 'div' : 'button';
-    return `<${tag} ${attrs}><label>${escape(label)}</label><div class="rank-line"><i style="width:${share}%"></i></div><small>${formatted(value(row))}</small><b>${share.toLocaleString('fr-FR',{maximumFractionDigits:1})} %</b></${tag}>`;
+    return `<${tag} ${attrs}><label>${escape(label)}</label><div class="rank-line"><i style="width:${share}%;${target==='model'&&!row.other?'background:'+colorFor(row):''}"></i></div><small>${formatted(value(row))}</small><b>${share.toLocaleString('fr-FR',{maximumFractionDigits:1})} %</b></${tag}>`;
   }).join('');
   const clearHint = current && usable.length === 1 && usable[0].label === current ? `<button class="legend-clear" data-clear="${target}" data-tip="Revenir à tous les ${target === 'model' ? 'modèles' : target === 'project' ? 'projets' : target === 'agent' ? 'agents' : 'plateformes'}">↺ Tous</button>` : '';
   $(`#${id}`).innerHTML = `<div class="legend">${legend}${clearHint}</div>`;
@@ -280,8 +305,12 @@ function renderChart(days, range, pricing = []) {
   $('#daily-title').textContent = `${$('#metric').value === 'cost' ? modeLabel() : $('#metric').value === 'net' ? 'Tokens hors cache' : 'Tokens'} par ${granularityLabel}`;
   $('#chart-annotation').textContent = days.some((day) => day.series.some((row) => row.missing)) ? '* Tarifs incomplets' : isTokens ? 'Coût API au-dessus' : 'Tokens au-dessus';
   $('#daily-range').textContent = `${range.start} au ${range.end}`;
-  const dense = days.length > 14;
-  const labelStep = days.length > 60 ? 7 : days.length > 30 ? 4 : days.length > 14 ? 2 : 1;
+  const plot = $('#chart .chart-plot');
+  const rangeKey = [range.start, range.end, granularity].join('/');
+  const scroll = plot?.dataset.range === rangeKey && plot.scrollWidth > plot.clientWidth + 1
+    ? plot.scrollWidth - plot.clientWidth - plot.scrollLeft : 0;
+  let columnWidth = 52;
+  const models = new Map();
   barTips = [];
   const bars = days.map((day, index) => {
     const rows = day.series.filter((row) => value(row) > 0);
@@ -295,15 +324,22 @@ function renderChart(days, range, pricing = []) {
      const tipRows = tipOrdered.map((row) => `<span class="tip-row"><i class="dot" style="background:${colorFor(row)}"></i><label>${escape(row.model || row.label)}</label><small>${escape(formatted(value(row)))}</small></span>`).join('') || '<span class="muted">Aucune activité</span>';
      const tipFoot = `${isTokens && tokenTotal ? `<span class="tip-foot">Total : ${escape(compact.format(tokenTotal))}</span>` : ''}${isTokens && apiRows.length ? `<span class="tip-foot">Estimation API : ${escape(apiValue)}${missing ? ' (tarifs incomplets)' : ''}</span>` : ''}`;
      barTips.push(`<b class="tip-day">${escape(day.day)}</b>${tipRows}${tipFoot}`);
-     const height = totals[index] / max * 100, showLabel = index % labelStep === 0 || index === days.length - 1;
-     const showValueLabel = days.length <= 10 || index % Math.ceil(days.length / 9) === 0;
-     const label = granularity === 'month' ? day.day : day.day.slice(5);
-      const apiLabel = isTokens && apiRows.length && apiValue !== 'N/D' && showValueLabel && (!dense || totals[index] > max * 0.03) ? apiValue : '';
-     const tokenLabel = !isTokens && tokenTotal && showValueLabel ? compact.format(tokenTotal) : '';
-      const topLabel = apiLabel || tokenLabel;
-      return `<div class="bar${rows.length ? '' : ' empty'}" style="--bar-height:${height}%" aria-label="${escape(`${day.day}\n${tipText}`)}" data-bar="${index}">${topLabel ? `<b class="bar-api">${topLabel}</b>` : ''}${rows.map((row) => `<i class="bar-segment" style="height:${value(row) / max * 100}%;background:${colorFor(row)}"></i>`).join('')}<span${showLabel ? '' : ' class="muted hidden"'}>${showLabel ? label : ''}</span></div>`;
+     for (const row of rows) models.set(row.model || row.label, colorFor(row));
+     const height = totals[index] / max * 100;
+     const label = granularity === 'month' ? day.day : day.day.slice(5).split('-').reverse().join('/');
+     const topLabel = barAnnotation(isTokens, tokenTotal, apiValue);
+     columnWidth = Math.max(columnWidth, 16 + topLabel.length * 5.5);
+      return `<div class="bar${rows.length ? '' : ' empty'}" style="--bar-height:${height}%" aria-label="${escape(`${day.day}\n${tipText}`)}" data-bar="${index}">${topLabel ? `<b class="bar-api">${topLabel}</b>` : ''}${rows.map((row) => `<i class="bar-segment" style="height:${value(row) / max * 100}%;background:${colorFor(row)}"></i>`).join('')}<span>${label}</span></div>`;
   }).join('');
-  $('#chart').innerHTML = `<div class="chart-axis">${ticks.map((tick) => `<span>${isTokens ? compact.format(tick) : money.format(tick)}</span>`).join('')}</div><div class="chart-plot${dense ? ' dense' : ''}"><div class="chart-grid">${ticks.map(() => '<i></i>').join('')}</div><div class="chart-bars${dense ? ' dense' : ''}">${bars}</div></div>`;
+  $('#chart').innerHTML = `<div class="chart-axis">${ticks.map((tick) => `<span>${isTokens ? compact.format(tick) : money.format(tick)}</span>`).join('')}</div>
+    <div class="chart-plot" tabindex="0" aria-label="Historique par ${granularityLabel}">
+    <div class="chart-canvas" style="min-width:${Math.ceil(columnWidth * days.length)}px">
+    <div class="chart-grid">${ticks.map(() => '<i></i>').join('')}</div><div class="chart-bars">${bars}</div></div></div>`;
+  const viewport = $('#chart .chart-plot');
+  viewport.dataset.range = rangeKey;
+  viewport.scrollLeft = viewport.scrollWidth - viewport.clientWidth - scroll;
+  $('#chart-models').innerHTML = [...models].map(([label,color]) =>
+    `<span><i class="dot" style="background:${color}"></i>${escape(label)}</span>`).join('');
 }
 function renderAgentDaily(days = [], range = null) {
   const el = $('#agent-daily');
@@ -322,27 +358,51 @@ function renderAgentDaily(days = [], range = null) {
   const totalInvocations = [...totals.values()].reduce((sum, value) => sum + value.calls, 0);
   const allAgents = [...totals.keys()].sort((a, b) => totals.get(b).workedSeconds - totals.get(a).workedSeconds || totals.get(b).calls - totals.get(a).calls || a.localeCompare(b));
   if ($('#agents-summary')) $('#agents-summary').textContent = `Temps actif estimé : ${duration(totalWorkedSeconds)} · ${number.format(totalInvocations)} appel${totalInvocations === 1 ? '' : 's'} · ${number.format(allAgents.length)} agent${allAgents.length === 1 ? '' : 's'}`;
+  $('#agents-unit').disabled = !allAgents.length;
   if (!allAgents.length) { el.innerHTML = '<p class="muted agent-empty">Aucune activité sur la période.</p>'; return; }
-  const dayLabel = (day) => new Date(`${day}T00:00:00Z`).toLocaleDateString('fr-FR', { day: 'numeric', month: 'short', timeZone: 'UTC' }).replace('.', '');
-  const agentLabel = (agent) => agent.startsWith('Codex') || agent.startsWith('@') ? agent : `@${agent}`;
-  const header = days.map((day) => `<th scope="col">${escape(dayLabel(day.day))}</th>`).join('');
-  const table = (agents, hideHeader = false) => {
-    const rows = agents.map((agent) => {
-      const total = totals.get(agent);
-      const cell = (row) => row ? `<span class="agent-duration">${duration(Number(row.workedSeconds || 0))}</span><small class="agent-sessions">${number.format(Number(row.calls || 0))} appel${row.calls === 1 ? '' : 's'}</small>` : '<span class="agent-zero">-</span>';
-      return `<tr><th scope="row">${escape(agentLabel(agent))}</th>${days.map((day) => `<td>${cell(cells.get(`${day.day}\u0000${agent}`))}</td>`).join('')}<td class="agent-total">${cell(total)}</td></tr>`;
-    }).join('');
-    return `<div class="agent-table-wrap"><table class="agent-table${hideHeader ? ' agent-system-table' : ''}"><colgroup><col class="agent-name-column">${days.map(() => '<col>').join('')}<col></colgroup><thead${hideHeader ? ' class="agent-table-head-hidden"' : ''}><tr><th scope="col">Agent</th>${header}<th scope="col">Total</th></tr></thead><tbody>${rows}</tbody></table></div>`;
-  };
-  const specialized = allAgents.filter((agent) => !totals.get(agent).system);
-  const system = allAgents.filter((agent) => totals.get(agent).system);
-  const main = specialized.length ? table(specialized) : '<p class="muted agent-empty">Aucun agent spécialisé sur la période.</p>';
-  const systemBlock = system.length ? `<details class="agent-system-details"${readOpenPreference(systemAgentsPreferenceKey) ? ' open' : ''}><summary>Agents système · ${number.format(system.length)}</summary>${table(system, true)}</details>` : '';
-  const totalHeader = days.map((day) => `<th scope="col">${escape(dayLabel(day.day))}</th>`).join('');
-  const totalRow = `<div class="agent-table-wrap agent-period-total"><table class="agent-table agent-total-table" aria-label="Temps actif total par jour"><colgroup><col class="agent-name-column">${days.map(() => '<col>').join('')}<col></colgroup><thead><tr><th scope="col">Total temps actif</th>${totalHeader}<th scope="col">Période</th></tr></thead><tbody><tr><th scope="row">Tous les agents</th>${days.map((day) => `<td><span class="agent-duration">${duration(Number(day.workedSeconds || 0))}</span></td>`).join('')}<td class="agent-total"><span class="agent-duration">${duration(totalWorkedSeconds)}</span></td></tr></tbody></table></div>`;
-  el.innerHTML = `${main}${systemBlock}${totalRow}`;
-  const systemDetails = el.querySelector('.agent-system-details');
-  if (systemDetails) systemDetails.addEventListener('toggle', () => saveOpenPreference(systemAgentsPreferenceKey, systemDetails.open));
+  function paintAgentRows() {
+    const calls = $('#agents-unit').value === 'calls';
+    const amount = row => (calls ? row?.calls : row?.workedSeconds) || 0;
+    const value = row => {
+      if (calls) return number.format(amount(row));
+      const minutes = Math.floor(amount(row)/60);
+      if (minutes < 60) return minutes ? minutes + ' min' : amount(row) ? '< 1 min' : '·';
+      return Math.floor(minutes/60) + ' h ' + String(minutes%60).padStart(2,'0');
+    };
+    const overall = days.map(day => ({
+      workedSeconds: day.workedSeconds,
+      calls: day.agents.reduce((sum, row) => sum + Number(row.calls || 0), 0)
+    }));
+    const max = Math.max(1, ...overall.map(amount), ...[...cells.values()].map(amount));
+    const dayLabel = day => new Date(`${day}T12:00:00Z`).toLocaleDateString('fr-FR', {weekday:'short',day:'numeric',timeZone:'UTC'}).replace('.', '');
+    const header = days.map(day => `<th scope="col">${dayLabel(day.day)}</th>`).join('');
+    const row = (agent, total, series, color) => {
+      const blocks = series.map((item, i) => {
+        const description = `${agent} · ${dayLabel(days[i].day)} · ${duration(item?.workedSeconds)} · ${number.format(item?.calls||0)} appel${item?.calls===1?'':'s'}`;
+        return `<td data-tip="${escape(description)}" aria-label="${escape(description)}">${item ? value(item) : '·'}
+          <span class="agent-track"><i style="width:${Math.min(100,amount(item)*100/max)}%"></i></span></td>`;
+      }).join('');
+      return `<tr style="--agent-color:${color}"><th scope="row">${escape(agent)}</th>${blocks}<td class="agent-sum">${value(total)}</td></tr>`;
+    };
+    const agentRow = agent => row(agent, totals.get(agent), days.map(day => cells.get(`${day.day}\u0000${agent}`)), colorFor({label:agent}, 'agent'));
+    const system = allAgents.filter(agent => totals.get(agent).system);
+    const systemOpen = readOpenPreference(systemAgentsPreferenceKey);
+    const systemBlock = system.length ? `<tbody><tr><th colspan="${days.length+2}"><button type="button" aria-expanded="${systemOpen}" aria-controls="system-rows" id="toggle-system">Agents système · ${system.length}</button></th></tr></tbody>
+      <tbody id="system-rows" ${systemOpen?'':'hidden'}>${system.map(agentRow).join('')}</tbody>` : '';
+    el.innerHTML = `<div class="agent-table-wrap"><table class="agent-week" aria-label="${calls?'Appels par agent':'Durée active estimée par agent'}">
+      <thead><tr><th scope="col">Agent</th>${header}<th scope="col">Total</th></tr></thead>
+      <tbody>${allAgents.filter(agent => !totals.get(agent).system).map(agentRow).join('')}</tbody>
+      ${systemBlock}<tfoot>${row(calls?'Tous les appels':'Temps actif', {workedSeconds:totalWorkedSeconds, calls:totalInvocations}, overall, 'var(--accent)')}</tfoot></table></div>
+      ${calls?'':'<p class="muted agent-note">Le temps actif compte une seule fois les périodes où plusieurs agents travaillent en parallèle.</p>'}`;
+    if (system.length) $('#toggle-system').onclick = () => {
+      const open = $('#system-rows').hidden;
+      $('#system-rows').hidden = !open;
+      $('#toggle-system').setAttribute('aria-expanded', String(open));
+      saveOpenPreference(systemAgentsPreferenceKey, open);
+    };
+  }
+  $('#agents-unit').onchange = paintAgentRows;
+  paintAgentRows();
 }
 const relative = (value) => {
   if (!value) return null;
@@ -474,34 +534,38 @@ function renderPricing(rows) {
 const quotaDate = new Intl.DateTimeFormat('fr-FR', { timeZone: 'Europe/Paris', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
 function forecastLabel(window) {
   const f = window.forecast;
-  if (window.remaining === 0) return '<div class="pace"><strong>Quota épuisé</strong></div>';
-  if (!f) return '<div class="pace muted">Projection en attente de données suffisantes.</div>';
-  const weekly = window.seconds > 86400;
-  const rate = (n) => (n * (weekly ? 24 : 1)).toLocaleString('fr-FR', { maximumFractionDigits: 1 });
-  const unit = weekly ? 'pts/jour' : 'pts/h';
-  const sample = f.recent ? (weekly ? `sur ${Math.round(f.hours)} h` : `sur ${Math.round(f.hours * 60)} min`) : 'depuis la remise à zéro';
-  const prediction = !f.hourly ? 'Aucune baisse mesurée' : f.exhaustsAt
-    ? 'Épuisement estimé le ' + quotaDate.format(new Date(f.exhaustsAt))
-    : `Environ ${Math.round(f.atReset)} % restants à la remise à zéro`;
-  return `<div class="pace${f.exhaustsAt ? ' at-risk' : ''}"><strong>${prediction}</strong><span>Rythme ${sample} · ${rate(f.hourly)} ${unit} · Pour tenir jusqu’au renouvellement, viser au plus ${rate(f.sustainableHourly)} ${unit}.</span></div>`;
+  const pace = window.pace;
+  const pct = n => n.toLocaleString('fr-FR', {maximumFractionDigits: 1}) + ' %';
+  const balance = pace ? `<span class="pace-detail ${pace.delta>0?'fast':''}">${paceLabel(window)} · ${pct(pace.used)} utilisés pour ${pct(pace.elapsed)} du cycle écoulé</span>` : '';
+  let prediction = 'Projection en attente de données suffisantes.';
+  let detail = '';
+  if (window.remaining === 0) prediction = 'Quota épuisé';
+  else if (f) {
+    const weekly = window.seconds > 86400;
+    const rate = n => (n * (weekly ? 24 : 1)).toLocaleString('fr-FR', { maximumFractionDigits: 1 });
+    const unit = weekly ? 'pts/jour' : 'pts/h';
+    const sample = f.recent ? `${f.samples} relevés sur ` + (weekly ? `${Math.round(f.hours)} h` : `${Math.round(f.hours * 60)} min`) : 'depuis la remise à zéro';
+    prediction = !f.hourly ? 'Aucune baisse mesurée' : f.exhaustsAt
+      ? 'Épuisement estimé le ' + quotaDate.format(new Date(f.exhaustsAt))
+      : `Environ ${Math.round(f.atReset)} % restants à la remise à zéro`;
+    detail = `<span>Rythme ${sample} · ${rate(f.hourly)} ${unit} · Pour tenir jusqu’au renouvellement, viser au plus ${rate(f.sustainableHourly)} ${unit}.</span>`;
+  }
+  return `<div class="pace${f?.exhaustsAt ? ' at-risk' : ''}"><strong>${prediction}</strong>${balance}${detail}</div>`;
 }
 function renderSplit(s) {
-  const mode = 'api';
-  const codexCached = Number(s.codex_cached) || 0;
-  const netInput = Math.max(0, (Number(s.input) || 0) - codexCached);
-  const parts = [['Input', 'input', netInput, 'var(--blue)'], ['Cache', 'cached', Number(s.cached) || 0, 'var(--ink-muted)'], ['Output', 'output', Math.max(0, (Number(s.output) || 0) - (Number(s.codex_reasoning) || 0)), 'var(--accent)'], ['Raisonnement', 'reasoning', Number(s.reasoning) || 0, 'var(--violet)']];
+  const parts = tokenParts(s);
   const total = parts.reduce((sum, [, , value]) => sum + value, 0);
   const pct = (value, of) => value && of ? `${(value / of * 100).toLocaleString('fr-FR', { maximumFractionDigits: 1 })} %` : '0 %';
   if (!total) { $('#split-bar').innerHTML = ''; $('#split-costbar').innerHTML = ''; $('#split-legend').innerHTML = '<span class="muted">Aucune donnée.</span>'; return; }
   const track = (items, tip) => `<div class="split-track">${items.map(([label, value, color, denom]) => value > 0 ? `<i style="width:${value / denom * 100}%;background:${color}" data-tip="${escape(tip(label, value, denom))}"></i>` : '').join('')}</div>`;
-  const costParts = parts.map(([label, key, , color]) => [label, Number(s[`${key}_${mode}_cost`]) || 0, color]);
+  const costParts = parts.map(([label, , , color, cost]) => [label, cost, color]);
   const unpriced = s.missing_price_tokens > 0 && !s.api_cost;
   const costTotal = costParts.reduce((sum, [, value]) => sum + value, 0);
   $('#split-bar').innerHTML = `<div class="split-row"><span class="split-rowlabel">Tokens</span>${track(parts.map(([label, , value, color]) => [label, value, color, total]), (label, value, denom) => `${label} : ${compact.format(value)} (${pct(value, denom)})`)}</div>`;
   $('#split-costbar').innerHTML = costTotal
     ? `<div class="split-row"><span class="split-rowlabel">${escape(modeLabel())}</span>${track(costParts.map(([label, value, color]) => [label, value, color, costTotal]), (label, value, denom) => `${label} : ${money.format(value)} (${pct(value, denom)})`)}</div>`
     : unpriced ? '<span class="muted">Tarifs manquants sur la période.</span>' : '<span class="muted">Aucun coût sur la période.</span>';
-  $('#split-legend').innerHTML = parts.map(([label, key, value, color]) => `<span class="split-key"><i class="dot" style="background:${color}"></i><span class="split-keycol"><span><label>${escape(label)}</label> <small>${compact.format(value)} · ${pct(value, total)}</small></span><small class="split-cost">${unpriced ? '' : money.format(Number(s[`${key}_${mode}_cost`]) || 0)}</small></span></span>`).join('');
+  $('#split-legend').innerHTML = parts.map(([label, , value, color, cost]) => `<span class="split-key"><i class="dot" style="background:${color}"></i><span class="split-keycol"><span><label>${escape(label)}</label> <small>${compact.format(value)} · ${pct(value, total)}</small></span><small class="split-cost">${unpriced ? '' : money.format(cost)}</small></span></span>`).join('');
 }
 function renderSources(sources) { $('#sources').innerHTML = sources.map((source) => `<span class="source"><i class="status-dot ${source.status === 'connected' ? 'connected' : ''}"></i><b>${escape(source.platform)}</b><span class="muted">${source.status === 'connected' ? `${number.format(source.sessions)} sessions` : source.status === 'idle' ? 'collecte à la demande' : 'non connecté'}${source.lastRefreshAt ? ` · actualisé ${relative(source.lastRefreshAt)}` : ''}</span></span>`).join(''); }
 let pricingDirty = false;
@@ -807,9 +871,27 @@ $('#refresh').onclick = () => {
     setTimeout(() => { button.disabled = false; button.textContent = 'Actualiser'; button.classList.remove('is-refreshing'); feedback.classList.remove('visible'); }, 1800);
   });
 };
-$('#activity-prev').onclick = () => { activityWeekStart = addDays(activityWeekStart, -7); activityFollowsCurrent = false; saveActivityWeek(); loadActivityWeek(); };
-$('#activity-next').onclick = () => { const current = currentActivityWeek(); const next = addDays(activityWeekStart, 7); if (next <= current.start) { activityWeekStart = next; activityFollowsCurrent = next === current.start; saveActivityWeek(); loadActivityWeek(); } };
-$('#activity-current').onclick = () => { activityWeekStart = currentActivityWeek().start; activityFollowsCurrent = true; saveActivityWeek(); loadActivityWeek(); };
+function moveActivity(step) {
+  if (activityUnit === 'month') {
+    const current = monthStart(parisToday());
+    const target = step ? monthStart(activityMonth || current, step) : current;
+    activityMonth = target < current ? target : null;
+  } else {
+    const current = currentActivityWeek().start;
+    activityWeekStart = step ? addDays(activityWeekStart, 7 * step) : current;
+    activityFollowsCurrent = activityWeekStart >= current;
+    saveActivityWeek();
+  }
+  loadActivityWeek();
+}
+for (const button of document.querySelectorAll('[data-period]')) button.onclick = () => {
+  if (button.dataset.period === activityUnit) return;
+  activityUnit = button.dataset.period;
+  loadActivityWeek();
+};
+$('#activity-prev').onclick = () => moveActivity(-1);
+$('#activity-next').onclick = () => moveActivity(1);
+$('#activity-current').onclick = () => moveActivity(0);
 $('#agents-prev').onclick = () => { agentsWeekStart = addDays(agentsWeekStart, -7); agentsFollowCurrent = false; saveAgentsWeek(); loadActivityWeek(); };
 $('#agents-next').onclick = () => { const current = currentActivityWeek(); const next = addDays(agentsWeekStart, 7); if (next <= current.start) { agentsWeekStart = next; agentsFollowCurrent = next === current.start; saveAgentsWeek(); loadActivityWeek(); } };
 $('#agents-current').onclick = () => { agentsWeekStart = currentActivityWeek().start; agentsFollowCurrent = true; saveAgentsWeek(); loadActivityWeek(); };

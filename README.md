@@ -40,14 +40,15 @@ Pour développer ou compiler l’application, installe les dépendances avec `np
 npm run tauri:dev
 ```
 
-Un clic gauche sur les trois barres bleues près de l’heure ouvre le volet des quotas. Pour le masquer, appuie sur Échap ou clique à l’extérieur. Le clic droit donne accès aux quatre formats et à la commande Quitter.
+Un clic gauche sur les trois barres bleues près de l’heure ouvre le volet des quotas. Pour le masquer, appuie sur Échap ou clique à l’extérieur. Le clic droit donne accès aux cinq formats et à la commande Quitter.
 
 - **Volet compact**. Consulte les fenêtres de quota communiquées par Codex et leurs échéances. Lorsqu’une seule fenêtre est disponible, le volet affiche aussi la projection.
 - **Panneau latéral**. Le bouton de panneau ajoute un graphique. Sélectionne « 5 h » ou « 7 j » pour changer de série.
 - **Mini-widget**. La punaise garde les jauges disponibles au premier plan. Déplace la fenêtre par son en-tête. Clique sur une jauge pour en voir le détail.
+- **Bandeau en bas à gauche**. Depuis le menu de l’icône, affiche le quota, l’écart de consommation et la projection au-dessus de la barre des tâches. Le bandeau reste au premier plan. Clique dessus pour ouvrir le panneau latéral.
 - **Analyse**. « Voir l’historique » ouvre les quotas sur 24 heures, 7 jours ou 30 jours. Les barres hachurées indiquent des périodes sans mesure. Les onglets Activité, Conversations et Réglages donnent accès aux données et aux préférences.
 
-Dans Réglages, tu peux choisir le thème, le format au lancement, le démarrage discret avec Windows et un raccourci global. Les notifications de seuil et de risque d’épuisement sont facultatives. Pour recevoir les alertes quand la fenêtre est masquée, active aussi le suivi en arrière-plan.
+Dans Réglages, tu peux choisir le thème, la couleur (bleu, orange ou violet), le format au lancement, le démarrage discret avec Windows et un raccourci global. Les notifications de seuil et de risque d’épuisement sont facultatives. Pour recevoir les alertes quand la fenêtre est masquée, active aussi le suivi en arrière-plan.
 
 La fermeture masque la fenêtre et garde le serveur local en mémoire. La collecte périodique des journaux est suspendue hors des onglets d’analyse de l’activité. Si le suivi des quotas est activé, une demande reste possible toutes les cinq minutes en arrière-plan. Utilise Quitter pour arrêter l’application et le serveur.
 
@@ -94,8 +95,10 @@ Si un tag existe déjà sans release, ouvre **Actions**, puis **Publication Wind
 - La période principale couvre aujourd’hui, 7, 14, 30, 90, 180 ou 365 jours, ou un intervalle personnalisé. Les jours sont calculés dans le fuseau `Europe/Paris`.
 - « Conversations et sous-agents » donne accès à toutes les conversations de la période. Recherche un titre, un projet, un identifiant ou un surnom. Déplie la ligne pour comparer les appels, les modèles, les tokens, leur part et le coût API estimé de chaque agent. Le total inclut déjà les sous-agents. La recherche locale conserve le total de la conversation, alors que les filtres généraux recalculent les totaux.
 - Les classements permettent de filtrer par modèle, projet ou agent. Dans Activité, la mesure « Hors cache » retire les lectures en cache du graphique et du classement. Les coûts API restent calculés sur la consommation complète. La valeur initiale du seuil est zéro. Les éléments sous le seuil restent inclus dans « Autres ».
-- La carte d’activité et le tableau des agents ont chacun une navigation par semaine. Le temps actif est une estimation fondée sur les intervalles entre relevés. Seuls les appels explicites aux skills OpenCode sont disponibles.
+- La carte d’activité propose une semaine ou un mois civil. Le mois cumule les mêmes jours de la semaine dans la grille horaire. Le tableau des agents permet de comparer le temps actif et les appels sur sept jours. Le temps actif est une estimation fondée sur les intervalles entre relevés. Seuls les appels explicites aux skills OpenCode sont disponibles.
 - Les limites Codex affichent les fenêtres disponibles. Les quotas sont conservés en cache pendant cinq minutes après un succès. Le bouton « Actualiser » force une nouvelle demande. L’historique conserve trente jours.
+- Le graphique conserve les prix au-dessus de toutes les colonnes actives. Fais-le défiler horizontalement pour lire les périodes plus anciennes. Les pastilles des infobulles reprennent les couleurs de la légende.
+- Un écart de consommation de 10 points d’avance signifie que tu as déjà consommé 40 % du quota alors que 30 % du cycle se sont écoulés, par exemple. Une consommation en retard laisse de la marge.
 - La projection utilise la baisse du quota sur la fenêtre en cours. Elle compare le rythme mesuré au rythme permettant de tenir jusqu’au renouvellement. Selon le résultat, elle indique une heure d’épuisement probable ou le pourcentage qui resterait au renouvellement. Les prévisions dépendent de la poursuite du même rythme.
 - Quand le panneau des conversations est ouvert, le serveur lit les titres et les surnoms disponibles dans la base locale Codex en lecture seule. Les libellés restent hors de la base du dashboard. En leur absence, l’identifiant permet de retrouver la conversation.
 

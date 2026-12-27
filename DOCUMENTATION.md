@@ -494,16 +494,13 @@ L'économie estimée utilise la différence entre le prix d'entrée normal et le
 
 Les boutons Modèles, Agents et Projets changent la liste affichée sous le graphique d’activité. La vue combinée propose Plateformes à la place des agents. Chaque ligne affiche un volume et sa part. Cliquer sur la ligne applique le filtre correspondant. Un second clic le retire. Les montants sous le seuil restent inclus dans « Autres ».
 
+Les noms de projet suivent les métadonnées locales de Codex. L’application consulte en lecture seule les racines des projets, le dossier actuel de la session et, si nécessaire, son fil parent. Elle résout les jonctions Windows. Si le rapprochement échoue, elle conserve le chemin historique. Les mêmes libellés servent au classement, aux filtres et aux conversations. Les journaux d’origine restent intacts.
+
 Les couleurs de modèles connus sont stables. Les nouveaux modèles reçoivent une couleur calculée à partir d'un hash stable afin d'éviter que les couleurs changent à chaque rendu.
 
 ### Répartition des tokens
 
-Cette section sépare les tokens en quatre catégories :
-
-- input ;
-- cache ;
-- output ;
-- raisonnement.
+Les trois catégories sont l’entrée hors cache, le cache et la sortie. Codex inclut déjà le raisonnement dans sa sortie. OpenCode le compte séparément. Le graphique additionne donc uniquement le raisonnement OpenCode à la sortie, avec le tarif associé.
 
 Elle affiche une barre de proportion pour les tokens et une seconde barre pour le coût du mode sélectionné.
 
@@ -519,7 +516,7 @@ Granularités disponibles :
 - semaine ;
 - mois.
 
-Les barres sont empilées par modèle. Les infobulles affichent le détail des modèles, le total et l'estimation API lorsque les données existent.
+Les barres sont empilées par modèle. Chaque colonne active conserve sa valeur et sa date. Un défilement horizontal donne accès aux anciennes périodes. La légende, les pastilles au survol et les barres du classement utilisent les mêmes couleurs. Les infobulles affichent le détail des modèles, le total et l'estimation API lorsque les données existent.
 
 Lorsque l'affichage est en tokens, l'estimation API est affichée au-dessus des barres. Lorsque l'affichage est en coût, le nombre de tokens est affiché au-dessus.
 
@@ -540,7 +537,7 @@ Elle affiche :
 - total sur la période ;
 - pic journalier et horaire.
 
-Les seuils s’adaptent à l’activité de la semaine. Chaque session compte une fois par cellule horaire. Les totaux de jour et de semaine additionnent les tokens.
+Les seuils s’adaptent à la semaine ou au mois civil sélectionné. En vue mensuelle, les lundis du même mois sont cumulés sur une ligne, et ainsi de suite jusqu’au dimanche. Chaque session compte une fois par cellule horaire. Les totaux additionnent les tokens.
 
 ### Limites Codex
 
@@ -568,6 +565,8 @@ Le panneau latéral et l’onglet Quotas présentent une fenêtre à la fois. L�
 La projection compare le rythme moyen observé au nombre de points de pourcentage encore disponibles par heure ou par jour jusqu’à la remise à zéro. Elle part du pourcentage renvoyé par Codex. La conversion des tokens en quota dépend du service et n’intervient pas dans ce calcul.
 
 Le calcul exige une durée reconnue et une date de renouvellement valide. Au démarrage, il utilise le pourcentage consommé depuis le début de la fenêtre après au moins quinze minutes sur cinq heures ou deux heures sur une semaine. Il privilégie ensuite les relevés récents du même plan et de la même remise à zéro. Pour la fenêtre de cinq heures, la période observée couvre au maximum une heure, avec trente minutes au minimum. Pour la semaine, elle couvre au maximum une journée, avec six heures au minimum.
+
+Pour une série récente d’au moins trois relevés, une régression linéaire tient compte des points intermédiaires. L’écart en points de pourcentage est la part du quota consommée moins la part du cycle écoulée. Un écart positif indique une consommation en avance sur le rythme régulier. Cet écart peut être connu avant de disposer de suffisamment de relevés pour estimer l’épuisement.
 
 Une hausse du solde interrompt la série. Les réponses périmées, les fenêtres inconnues et les données insuffisantes ne produisent pas de date. Une projection reste indicative, notamment quand les horaires de travail varient.
 

@@ -725,6 +725,10 @@ export function forecastLimits(db, limits) {
     if (!window?.seconds || !Number.isFinite(window.remaining)) continue;
     const reset = Date.parse(window.resetsAt), start = reset - window.seconds * 1000;
     if (!(now >= start && now < reset)) continue;
+    const elapsed = 100 * (now - start) / (reset - start);
+    const used = 100 - window.remaining;
+    const pace = { elapsed, used, delta: used - elapsed };
+    result[key] = { ...window, pace };
     const weekly = key === 'secondary', hour = 3600000;
     const lookback = (weekly ? 24 : 1) * hour;
     const minSample = (weekly ? 6 : 0.5) * hour;
@@ -733,10 +737,12 @@ export function forecastLimits(db, limits) {
       AND taken_at >= ? AND taken_at < ? ORDER BY taken_at DESC`)
       .all(limits.plan ?? null, window.resetsAt, new Date(Math.max(start, now - lookback)).toISOString(), limits.fetchedAt);
     let since = now, previous = window.remaining, increased = false;
+    const samples = [{ hours: 0, remaining: window.remaining }];
     for (const point of history) {
       if (point.remaining < previous) { increased = true; break; }
       since = Date.parse(point.taken_at);
       previous = point.remaining;
+      samples.push({ hours: (now - since) / hour, remaining: previous });
     }
     // Au premier lancement, le début de la fenêtre confirmée fournit la référence de 100 %.
     const recent = now - since >= minSample;
@@ -745,10 +751,17 @@ export function forecastLimits(db, limits) {
       since = start;
       previous = 100;
     }
-    const hourly = (previous - window.remaining) * hour / (now - since);
+    // Lisser les arrondis des relevés en utilisant tous les points de la même fenêtre.
+    let hourly = (previous - window.remaining) * hour / (now - since);
+    if (recent && samples.length >= 3) {
+      const mean = samples.reduce((sum, p) => sum + p.hours, 0) / samples.length;
+      const variance = samples.reduce((sum, p) => sum + (p.hours - mean) ** 2, 0);
+      const covariance = samples.reduce((sum, p) => sum + (p.hours - mean) * (p.remaining - window.remaining), 0);
+      hourly = Math.max(0, covariance / variance);
+    }
     const exhaustion = hourly > 0 ? now + window.remaining / hourly * hour : Infinity;
-    result[key] = { ...window, forecast: {
-      recent, hours: (now - since) / hour, hourly,
+    result[key] = { ...result[key], forecast: {
+      recent, samples: recent ? samples.length : 1, hours: (now - since) / hour, hourly,
       exhaustsAt: exhaustion < reset ? new Date(exhaustion).toISOString() : null,
       atReset: Math.max(0, window.remaining - hourly * (reset - now) / hour),
       sustainableHourly: window.remaining * hour / (reset - now),

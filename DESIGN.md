@@ -6,16 +6,17 @@ En mode compact, montrer d’abord le quota restant et l’échéance. Dans l’
 
 | Vue Windows | Taille initiale en pixels logiques | Contenu |
 | --- | --- | --- |
-| Volet | 352 × 290 | Quotas et réinitialisations |
-| Panneau latéral | 320 × 506 | Jauges et série historique sélectionnée |
+| Volet | 332 × 278 | Quotas et réinitialisations |
+| Panneau latéral | 320 × 494 | Jauges et série historique sélectionnée |
 | Mini-widget | 248 × 88 | Soldes et en-tête déplaçable |
+| Bandeau | 316 × 54 | Solde, écart et projection en bas à gauche |
 | Analyse | 880 × 556 | Quotas, Activité, Conversations et Réglages |
 
-Pour les fenêtres compactes, tenir compte de la zone de travail disponible et du facteur d’échelle du moniteur. Fermer au clic extérieur ou avec Échap. Le mini-widget reste au premier plan jusqu’à une action explicite. La fermeture masque la fenêtre dans la zone de notification.
+Pour les fenêtres compactes, tenir compte de la zone de travail disponible et du facteur d’échelle du moniteur. Masquer le volet et le panneau au clic extérieur ou avec Échap. Le mini-widget et le bandeau restent au premier plan jusqu’à une action explicite. La fermeture masque la fenêtre dans la zone de notification.
 
 ## Couleurs et typographie
 
-Le thème suit Windows par défaut. Les choix clair et sombre sont mémorisés localement. Les couleurs de référence se trouvent au début de `public/style.css`.
+Le thème suit Windows par défaut. La préférence clair ou sombre et la couleur choisie (bleu, orange ou violet) sont mémorisées séparément. Les couleurs de référence se trouvent au début de `public/style.css`.
 
 | Rôle | Clair | Sombre |
 | --- | --- | --- |
