@@ -11,6 +11,17 @@ import { collectCodexAsync, importOpenCodeSkillEvents, importSessions, openDatab
 
 const root = path.resolve(fileURLToPath(new URL('..', import.meta.url)));
 
+// Une requête lente peut déclencher la collecte différée du serveur de test.
+// Isoler aussi la source des journaux, même lorsque la base est déjà temporaire.
+const originalCodexHome = process.env.CODEX_HOME;
+const testHome = fs.mkdtempSync(path.join(os.tmpdir(), 'dashboard-test-codex-'));
+process.env.CODEX_HOME = testHome;
+test.after(() => {
+  if (originalCodexHome == null) delete process.env.CODEX_HOME;
+  else process.env.CODEX_HOME = originalCodexHome;
+  fs.rmSync(testHome, { recursive: true, force: true });
+});
+
 test('serves the dashboard before the initial collection finishes', async () => {
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ai-usage-server-'));
   const database = openDatabase(path.join(dataDir, 'usage.sqlite'));

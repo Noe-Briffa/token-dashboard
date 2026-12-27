@@ -5,7 +5,30 @@ import os from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { openDatabase, importSessions, forecastLimits, recordLimitsHistory } from '../src/collector.js';
-import { availableQuota, quotaBuckets, quotaWarnings, tokenParts, paceLabel, barAnnotation, quotaTrack } from '../public/dashboard.js';
+import { availableQuota, forecastLabel, todayCard, quotaBuckets, quotaWarnings, tokenParts, paceLabel, barAnnotation, quotaTrack } from '../public/dashboard.js';
+
+test('quota overview keeps forecasts and recharge visible without expanding confidence', ()=>{
+  const item={remaining:54,seconds:604800,resetsAt:'2026-12-31T12:00:00Z',
+    forecast:{atReset:7.3,confidence:'moyenne',hourly:0.5,sustainableHourly:0.56,recent:true,samples:24,hours:12},
+    pace:{used:46,elapsed:43,delta:3},plan:{budget:9.3,daily:12.4,usedToday:3.1}};
+  const result=forecastLabel(item);
+  assert.match(result,/7,3 %/);
+  assert.match(result,/12 % \/ jour/);
+  assert.match(result,/13,4 % \/ jour/);
+  assert.match(result,/Confiance moyenne/);
+  assert.doesNotMatch(result,/ open>/);
+  assert.match(forecastLabel(item,false,true),/ open>/);
+  assert.doesNotMatch(forecastLabel(item,true),/Rythme actuel|Confiance/);
+  item.forecast.exhaustsAt='2026-12-30T12:00:00Z';
+  assert.match(forecastLabel(item),/Épuisement prévisionnel/);
+  const today=todayCard({status:'connected',secondary:item});
+  assert.match(today,/9,3 %/);
+  assert.match(today,/Recharge le/);
+  assert.match(today,/Épuisement prévisionnel le/);
+  assert.doesNotMatch(todayCard({status:'network',secondary:item},'Hors ligne'),/Épuisement prévisionnel|Budget restant/);
+  assert.match(forecastLabel({...item,remaining:0}),/Quota épuisé/);
+  assert.match(forecastLabel({remaining:90}),/En attente/);
+});
 
 test('active chart periods always keep their prices, including small amounts and unknown rates', () => {
   for (const price of ['0,01 $', '0,00 $', '1 234,56 $*', 'N/D']) {

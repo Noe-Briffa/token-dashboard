@@ -58,10 +58,14 @@ const icon = {
   unpin:'M3 3l18 18M9 15l-6 6M13 6l2-3 6 6-3 2-1 1m-6-3-2 2-4 1 7 7 1-4',
   open:'M9 5H5a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-5M10 14 21 3m-8 0h8v8',
   close:'M5 5l14 14m0-14L5 19', back:'M20 12H4m7-7-7 7 7 7',
-  side:'M4 4h16v16H4zM14 4v16', refresh:'M20 11a8 8 0 1 0-1.8 6M20 4v7h-7'
+  side:'M4 4h16v16H4zM14 4v16', refresh:'M20 11a8 8 0 1 0-1.8 6M20 4v7h-7',
+  history:'M3 19V9m6 10V4m6 15v-7m6 7V7',
+  forecast:'M2 17l7-7 4 4 8-9m-6 0h6v6',
+  cycle:'M4 10a8 8 0 0 1 14-3l2 3M20 5v5h-5m5 4a8 8 0 0 1-14 3l-2-3m0 5v-5h5'
 };
+const glyphSvg=name=>`<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="${icon[name]}"/></svg>`;
 function button(view, glyph, label) {
-  return `<button type="button" class="icon" data-view="${view}" aria-label="${label}" title="${label}"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="${icon[glyph]}"/></svg></button>`;
+  return `<button type="button" class="icon" data-view="${view}" aria-label="${label}" title="${label}">${glyphSvg(glyph)}</button>`;
 }
 const logo = '<span class="logo" aria-hidden="true"><i></i><i></i><i></i></span>';
 const messages = {
@@ -118,23 +122,35 @@ export function quotaTrack(item, valid) {
 
 const pct = n => Number.isFinite(n) ? n.toLocaleString('fr-FR',{maximumFractionDigits:1})+' %' : 'N/D';
 
-function todayCard(limits, note) {
-  const item = limits.secondary || limits.primary;
-  if (!item) return '<div class="day-hero"><h2>Quota Codex</h2><p>'+note+'</p><button data-tab="quotas">Voir les quotas</button></div>';
-  const valid = limits.status === 'connected';
-  const f = valid && item.forecast, plan = valid && item.plan;
-  const forecast = !valid ? note : item.remaining===0 ? 'Quota épuisé' : !f ? 'Projection en attente'
-    : f.exhaustsAt ? 'Épuisement prévisionnel le '+dateTime(f.exhaustsAt) : pct(f.atReset)+' prévus à la recharge';
-  return `<div class="day-hero">
-    <div class="q-row"><h2>Quota ${limits.secondary?'7 jours':'5 heures'}</h2><button data-tab="quotas">Historique ↗</button></div>
-    <div class="day-main"><div><strong>${pct(item.remaining)}</strong> ${valid?'restants':'au dernier relevé'}</div>
-    ${plan ? '<div><strong>'+pct(plan.budget)+'</strong> encore utilisables aujourd’hui</div>':''}</div>
+function quotaBalance(item,valid) {
+  return `<div class="current-quota">
+    <div class="q-row"><span><strong class="${item.remaining<=20?'low':''}">${pct(item.remaining)}</strong> ${valid?'restants':'au dernier relevé'}</span>
+      ${valid&&item.pace?`<b class="${paceColor(item)}">${paceLabel(item,true)}</b>`:''}</div>
     ${quotaTrack(item,valid)}
-    <div class="q-row"><span class="${valid?paceColor(item):''}">${valid?paceLabel(item,true):''}</span>
-    <span>${item.resetsAt?'Recharge le '+dateTime(item.resetsAt):'Recharge inconnue'}</span></div>
-    <p class="${f?.exhaustsAt?'fast':''}">${forecast}${f?' · Confiance '+f.confidence:''}</p>
-    ${plan?`<small>${plan.usedToday===null?'Premier relevé du jour':pct(plan.usedToday)+' consommés sur '+pct(plan.daily)+' prévus depuis le premier relevé'} · Jusqu’à minuit à Paris ou à la recharge. Le solde inutilisé est réparti sur les jours restants.</small>`:''}
-    ${signalNote(plan?.signal)}
+    <p><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>${resetInfo(item)}</p>
+  </div>`;
+}
+
+export function todayCard(limits, note) {
+  const item=limits.secondary||limits.primary;
+  if (!item) return '<div class="day-hero"><h2>Quota Codex</h2><p>'+note+'</p><button data-tab="quotas">Voir les quotas</button></div>';
+  const valid=limits.status==='connected', plan=valid&&item.plan, f=valid&&item.forecast;
+  const forecast=!valid?note:item.remaining===0?'Quota épuisé':!f?'Projection en attente'
+    :f.exhaustsAt?'Épuisement prévisionnel le '+dateTime(f.exhaustsAt):pct(f.atReset)+' prévus à la recharge';
+  const signal=signalNote(plan?.signal);
+  return `<div class="day-hero">
+    <div class="q-row quota-head"><h2>Quota sur ${limits.secondary?'7 jours':'5 heures'}</h2><button data-tab="quotas">Voir les quotas ↗</button></div>
+    <div class="q-summary">
+      ${quotaBalance(item,valid)}
+      ${plan?`<div class="day-budget">
+        <p>Budget restant aujourd’hui</p><strong>${pct(plan.budget)}</strong>
+        <p>${plan.usedToday===null?'Premier relevé du jour':pct(plan.usedToday)+' consommés sur '+pct(plan.daily)+' conseillés'}</p>
+      </div>`:''}
+      <div class="day-forecast"><b class="${f?.exhaustsAt||item.remaining===0?'fast':''}">${forecast}</b>
+        ${f?`<span>Confiance ${f.confidence}</span>`:''}</div>
+    </div>
+    ${signal?`<div class="q-signal">${signal}</div>`:''}
+    ${plan?'<small>Budget jusqu’à minuit à Paris ou à la recharge. Le solde inutilisé est réparti sur les jours restants.</small>':''}
   </div>`;
 }
 
@@ -145,25 +161,62 @@ function signalNote(signal) {
   return signal?.idle ? `<p>Solde stable depuis ${signal.idle} h · Prévision plus incertaine</p>` : '';
 }
 
+export function forecastLabel(item, compact=false, expanded=false) {
+  const f=item.forecast;
+  if (!item.remaining) return '<div class="pace at-risk"><strong>Quota épuisé</strong></div>';
+  if (!f) return '<div class="pace">En attente de relevés suffisants</div>';
+  const label=f.exhaustsAt?'Épuisement prévisionnel':'Solde prévu à la recharge';
+  const value=f.exhaustsAt?dateTime(f.exhaustsAt):pct(compact?Math.round(f.atReset):f.atReset);
+  const result=`<div class="pace${f.exhaustsAt?' at-risk':''}"><div><span>${label}</span><strong>${value}</strong></div></div>`;
+  if (compact) return result;
+  const weekly=item.seconds>86400;
+  const rate=n=>pct(n*(weekly?24:1))+(weekly?' / jour':' / h');
+  const sample=f.recent ? `${f.samples} relevés sur `+(weekly?`${Math.round(f.hours)} h`:`${Math.round(f.hours*60)} min`) : 'Depuis la dernière recharge';
+  const pace=item.pace;
+  const comparison=pace?` · ${pct(pace.used)} utilisés pour ${pct(pace.elapsed)} du cycle écoulé`:'';
+  return `<div class="q-outlook">
+    ${result}
+    <dl class="q-rates">
+      <div><dt>Rythme actuel</dt><dd>${rate(f.hourly)}</dd></div>
+      <div><dt>Maximum pour tenir</dt><dd>${rate(f.sustainableHourly)}</dd></div>
+    </dl>
+    <details class="q-confidence" ${expanded?'open':''}>
+      <summary>Confiance ${f.confidence}</summary>
+      <p>${sample}${f.personalized?' · Horaires habituels':''}${comparison}</p>
+    </details>
+  </div>`;
+}
+
 function projectionReview(plan) {
   if (!plan?.quality) return '';
-  const {count,error,last,factor} = plan.quality;
+  const {count,error,last,factor}=plan.quality;
   const adjustment=Math.round((factor-1)*100);
-  const forecast=Number.isFinite(plan.predicted24)?`<b>${pct(plan.predicted24)} prévus dans 24 h</b>`:'';
-  return `<section class="cycles review"><div class="q-row"><h2>Suivi des prévisions</h2>${forecast}</div>
-    ${signalNote(plan.signal)}
-    ${last?`<p>Le ${dateTime(last.at)} · ${pct(last.predicted)} prévus la veille, <b>${pct(last.observed)} observés</b></p>
-      <small>Écart absolu moyen de ${pct(error)} du quota sur ${count} comparaison${count>1?'s':''} en six semaines${adjustment?' · Rythme ajusté de '+(adjustment>0?'+':'')+adjustment+' %':''}</small>`
-    :'<small>La première comparaison apparaîtra après deux relevés à 24 h d’intervalle dans le même cycle, avec une prévision enregistrée.</small>'}
+  const forecast=Number.isFinite(plan.predicted24)?`<p class="tomorrow"><strong>${pct(plan.predicted24)}</strong> de quota restant</p>`:'';
+  return `<section class="review">
+    <h2>${glyphSvg('forecast')}Prévision à 24 h</h2>${forecast}
+    ${last?`<p>Dernier contrôle le ${dateTime(last.at)}</p>
+      <dl class="q-results">
+        <div><dt>Prévu la veille</dt><dd>${pct(last.predicted)}</dd></div>
+        <div><dt>Observé</dt><dd>${pct(last.observed)}</dd></div>
+      </dl>
+      <small>Écart moyen de ${pct(error)} du quota sur ${count} comparaison${count>1?'s':''} en six semaines.${adjustment?' Rythme ajusté de '+(adjustment>0?'+':'')+adjustment+' %.':''}</small>`
+    :'<p>La première comparaison sera disponible après deux relevés à 24 h d’intervalle dans le même cycle.</p>'}
   </section>`;
 }
 
 function cycleHistory(cycles, expanded) {
   if (!cycles) return '';
   const stamp=t=>new Date(t).toLocaleString('fr-FR',{day:'numeric',month:'short',year:'numeric',hour:'2-digit',minute:'2-digit'});
-  const row=c=>`<div class="cycle"><span>Fin le ${stamp(c.end)}</span><meter min="0" max="100" value="${c.remaining}" aria-label="Solde observé"></meter><b>${pct(c.remaining)}</b><small>Relevé le ${stamp(c.last)}</small></div>`;
-  return `<section class="cycles"><h2>Cycles précédents</h2>
-    <small>Dernier solde observé avant chaque recharge · Jusqu’à 12 mois d’historique</small>
+  const reading=c=>new Date(c.end).toDateString()===new Date(c.last).toDateString()
+    ? 'Relevé à '+clock(c.last) : 'Relevé le '+stamp(c.last);
+  const row=c=>`<div class="cycle">
+    <span>${stamp(c.end)}</span>
+    <meter min="0" max="100" value="${c.remaining}" aria-label="Solde observé"></meter>
+    <b>${pct(c.remaining)}</b>
+    <small>${reading(c)}</small>
+  </div>`;
+  return `<section class="cycles"><h2>${glyphSvg('cycle')}Cycles précédents</h2>
+    ${cycles.length?'<p>Dernier solde relevé avant chaque recharge</p>':''}
     ${cycles.slice(0,4).map(row).join('') || '<p>Le premier cycle apparaîtra après la recharge.</p>'}
     ${cycles.length>4?`<details ${expanded?'open':''}><summary>Cycles plus anciens (${cycles.length-4})</summary>${cycles.slice(4).map(row).join('')}</details>`:''}
   </section>`;
@@ -222,17 +275,25 @@ function chart(history, limits, which, days, compact, failed) {
     return `<div class="q-empty">${note}</div>`;
   }
   const bars = bins.map(({time,value},i)=>{
-    const label = dateTime(time)+' · '+(value===null?'Aucun relevé':Math.round(value)+' % restants');
+    const label = dateTime(time)+' · '+(value===null?'Aucun relevé':pct(value)+' restants');
     return `<button tabindex="${i===bins.length-1?0:-1}" aria-label="${label}" class="${value===null?'gap':''}"><i style="height:${value===null?100:Math.max(value,.7)}%"></i></button>`;
   }).join('');
   const axis = compact?'':[100,50,0].map((n,i)=>`<span class="tick" style="top:${i*50}%">${n} %</span>`).join('');
   const stamp = days===1 ? clock : t => new Date(t).toLocaleDateString('fr-FR',{day:'numeric',month:'short'});
-  return `<div class="q-chart"><div class="plot" role="group" aria-label="Quota restant, navigation avec les flèches">${axis}${bars}</div>
-    <div class="q-axis"><span>${days===1?'Il y a 24 h':days===365?'Il y a un an':'Il y a '+days+' j'}</span><span>${stamp(now-historySpan(now,days)/2)}</span><span>${stamp(now)}</span></div>
-    <div class="readout" aria-live="polite">${measured.length<bins.length?'Hachures · aucun relevé':'Survole une barre pour voir le relevé'}</div></div>`;
+  const start=now-historySpan(now,days);
+  const mid=stamp((now+start)/2);
+  const xLabels=compact?`<span>${days===1?'Il y a 24 h':'Il y a '+days+' j'}</span><span>${mid}</span><span>${stamp(now)}</span>`
+    :[0,1,2,3,4].map(i=>`<span>${i===4?'Maintenant':stamp(start+(now-start)*i/4)}</span>`).join('');
+  const gaps=measured.length<bins.length;
+  return `<div class="q-chart">
+    <div class="plot" role="group" aria-label="Quota restant, navigation avec les flèches">${axis}${bars}</div>
+    <div class="q-axis">${xLabels}</div>
+    <div class="readout" ${compact?'aria-live="polite"':'aria-hidden="true"'}>${compact?(gaps?'Hachures · aucun relevé':'Survole une barre pour voir le relevé'):''}</div>
+    ${gaps&&!compact?'<span class="q-gaps">Sans relevé</span>':''}
+  </div>`;
 }
 
-export function createDashboard({ forecastLabel, onTab, onTheme }) {
+export function createDashboard({ onTab, onTheme }) {
   const native = Boolean(window.tdNative);
   document.documentElement.classList.toggle('native', native);
   const invoke = async (action,value=null) => native ? window.__TAURI_INTERNALS__.invoke('desktop',{action,value}) : null;
@@ -253,7 +314,10 @@ export function createDashboard({ forecastLabel, onTab, onTheme }) {
     const valid = limits.status==='connected', note = valid?'':messages[limits.status]||'Service indisponible';
     const time = limits.fetchedAt ? (Date.now()-Date.parse(limits.fetchedAt)>86400000 ? dateTime(limits.fetchedAt):clock(limits.fetchedAt)) : '';
     if (full && tab === 'today') {
-      $('#day-quota').innerHTML = todayCard(limits,note);
+      const day=$('#day-quota');
+      const focused=day.contains(document.activeElement);
+      day.innerHTML=todayCard(limits,note);
+      if (focused) day.querySelector('button')?.focus({preventScroll:true});
       return;
     }
     if (full && tab !== 'quotas') return;
@@ -262,8 +326,8 @@ export function createDashboard({ forecastLabel, onTab, onTheme }) {
     const chooseWindow = compact => single
       ? '<small class="q-window">' + (which ? 'Quota 7 jours' : 'Quota 5 heures') + '</small>'
       : selector(which,compact);
-    const projection = single && !mini && valid && selected
-      ? '<div class="q-preview"><b>Projection</b>' + forecastLabel(selected) + '</div>' : '';
+    const projection = single && !full && !mini && valid && selected
+      ? '<div class="q-preview"><b>Projection</b>' + forecastLabel(selected,true) + '</div>' : '';
     const close = native ? button('hidden','close','Masquer') : '';
     const strip = native ? button('strip','strip','Afficher dans la barre des tâches') : '';
     const focus = target.contains(document.activeElement) ? document.activeElement : null;
@@ -281,23 +345,42 @@ export function createDashboard({ forecastLabel, onTab, onTheme }) {
         ${historyPanel}<div class="q-row q-foot"><button data-view="history">Voir l’historique ↗</button><small title="${note}">${time?(valid?'À ':'Hors ligne · ')+time:''}</small>${button('refresh','refresh','Actualiser les quotas')}</div>`;
     } else {
       const expanded=target.querySelector('.cycles details')?.open;
+      const confidenceOpen=target.querySelector('.q-confidence')?.open;
       const loaded=historyKey===cacheKey();
-      target.innerHTML = `<div class="q-row quota-head"><div><h2>Quota restant</h2><p>Codex · ${days===1?'Dernières 24 heures':days===365?'12 derniers mois':days+' derniers jours'}</p></div><div class="tools">${chooseWindow(false)}${strip}</div></div>
-        <div class="q-row current-quota"><div><strong class="${selected?.remaining<=20?'low':''}">${selected?Math.round(selected.remaining)+' %':'N/D'}</strong>
-        <p>${selected?resetInfo(selected,which):valid?'Fenêtre indisponible':''}</p></div>
-        <select id="q-period" aria-label="Période de l’historique">${[1,7,30,90,180,365].map(d=>'<option value="'+d+'" '+(days===d?'selected':'')+'>'+(d===1?'24 heures':d===365?'12 mois':d+' jours')+'</option>').join('')}</select></div>
-        ${valid&&selected?'<div class="q-row balance-row"><b>'+paceLabel(selected,true)+'</b></div>'+quotaTrack(selected,true):''}
-        ${note?'<p class="quota-note">'+note+'</p>':''}
-        ${loaded||historyError?chart(history,limits,which,days,false,historyError):'<div class="q-empty">Chargement…</div>'}
-        <div class="q-summary">${valid&&selected?forecastLabel(selected):''}<small>${time?'Dernier relevé à '+time:'Aucun relevé récent'}</small></div>
-        ${which&&valid?projectionReview(selected?.plan):''}
-        ${which&&loaded?cycleHistory(cycles??selected?.plan?.cycles,expanded):''}`;
+      const periods=[1,7,30,90,180,365];
+      const options=periods.map(d=>`<option value="${d}" ${days===d?'selected':''}>${d===1?'24 heures':d===365?'12 mois':d+' jours'}</option>`);
+      const shortcuts=periods.map(d=>`<button data-period="${d}" aria-pressed="${days===d}">${d===1?'24 h':d===365?'12 mois':d+' j'}</button>`);
+      const signal=which && valid ? signalNote(selected?.plan?.signal) : '';
+      target.innerHTML=`<div class="q-row quota-head">
+          <div class="q-title"><h2>Quota Codex</h2><span class="q-plan"></span>${time?`<small>Dernier relevé · ${time}</small>`:''}</div>
+          <div class="tools">${chooseWindow(false)}${strip}</div>
+        </div>
+        ${note?`<p class="quota-note" role="status">${note}</p>`:''}
+        ${selected?`<section class="q-summary" aria-label="Solde et projection">
+          ${quotaBalance(selected,valid)}
+          ${valid?forecastLabel(selected,false,confidenceOpen):''}
+        </section>`:valid?'<p class="quota-note">Fenêtre indisponible</p>':''}
+        ${signal?`<div class="q-signal">${signal}</div>`:''}
+        <section class="q-history">
+          <div class="q-row"><h2>${glyphSvg('history')}Historique du solde</h2>
+            <div class="segments" role="group" aria-label="Période de l’historique">${shortcuts.join('')}</div>
+            <select id="q-period" aria-label="Période de l’historique">${options.join('')}</select>
+          </div>
+          ${loaded||historyError?chart(history,limits,which,days,false,historyError):'<div class="q-empty">Chargement…</div>'}
+        </section>
+        ${which?`<div class="q-extra">${valid?projectionReview(selected?.plan):''}${loaded?cycleHistory(cycles??selected?.plan?.cycles,expanded):''}</div>`:''}`;
+      target.querySelector('.q-plan').textContent=limits.plan||'';
     }
-    if (full && limits.plan) {
-      const caption = target.querySelector('.quota-head p');
-      caption.textContent = caption.textContent.replace('Codex ·', 'Codex ' + limits.plan + ' ·');
+    if (oldIndex>=0) {
+      const bars=target.querySelectorAll('.plot button');
+      if (bars[oldIndex]) {
+        bars[bars.length-1].tabIndex=-1;
+        bars[oldIndex].tabIndex=0;
+        bars[oldIndex].focus({preventScroll:true});
+      }
     }
-    if (oldIndex>=0) target.querySelectorAll('.plot button')[oldIndex]?.focus({preventScroll:true});
+    else if (focus?.matches('summary')) target.querySelector(focus.closest('.cycles')?'.cycles summary':'.q-confidence summary')?.focus({preventScroll:true});
+    else if (focus?.dataset.period) target.querySelector('[data-period="'+focus.dataset.period+'"]')?.focus({preventScroll:true});
     else if (focus?.id==='q-period') $('#q-period')?.focus({preventScroll:true});
     else if (focus?.dataset.window) target.querySelector('[data-window="'+focus.dataset.window+'"]')?.focus({preventScroll:true});
     else if (focus?.dataset.view) target.querySelector('[data-view="'+focus.dataset.view+'"]')?.focus({preventScroll:true});
@@ -411,13 +494,25 @@ export function createDashboard({ forecastLabel, onTab, onTheme }) {
   }
   function markBar(el) {
     const plot=el.closest('.q-chart');
-    plot.querySelector('.readout').textContent=el.getAttribute('aria-label');
+    const label=plot.querySelector('.readout');
+    label.textContent=el.getAttribute('aria-label');
+    if (!plot.closest('#limits')) return;
+    const x=el.offsetLeft+el.offsetWidth/2;
+    label.style.left=Math.max(0,Math.min(x-label.offsetWidth/2,plot.clientWidth-label.offsetWidth))+'px';
+    label.style.top=(el.offsetTop+el.clientHeight-el.firstElementChild.offsetHeight-6)+'px';
   }
   for(const name of ['pointerover','focusin']) document.addEventListener(name,e=>{
     const bar=e.target.closest('.plot button');
     if(bar)markBar(bar);
   });
+  for (const name of ['pointerout','focusout']) document.addEventListener(name,e=>{
+    if (e.target.matches('#limits .plot button')) e.target.closest('.q-chart').querySelector('.readout').textContent='';
+  });
   document.addEventListener('keydown',e=>{
+    if (e.key==='Escape') {
+      const label=$('#limits .readout');
+      if (label) label.textContent='';
+    }
     if(e.key==='Escape' && mode!=='analysis' && native) show('hidden').catch(problem);
     if (!e.target.matches('.plot button')) return;
     const bars=Array.from(e.target.parentNode.querySelectorAll('button')),i=bars.indexOf(e.target);
@@ -432,6 +527,7 @@ export function createDashboard({ forecastLabel, onTab, onTheme }) {
     const d=b.dataset;
     if (d.view) show(d.view).catch(problem);
     if (d.tab) setTab(d.tab);
+    if (d.period) changePeriod(Number(d.period));
     if (d.window!==undefined || d.detail!==undefined) {
       which=Number(d.window??d.detail);
       days=which?7:1;
@@ -451,13 +547,14 @@ export function createDashboard({ forecastLabel, onTab, onTheme }) {
     $('#advanced').hidden=!$('#advanced').hidden;
     $('#more-filters').setAttribute('aria-expanded',String(!$('#advanced').hidden));
   };
+  function changePeriod(period) {
+    if (period===days) return;
+    days=period;
+    renderLimits();
+    readHistory().then(renderLimits);
+  }
   document.addEventListener('change',e=>{
-    if(e.target.id==='q-period'){
-      days=Number(e.target.value);
-      renderLimits();
-      readHistory().then(renderLimits);
-      $('#q-period').focus({preventScroll:true});
-    }
+    if(e.target.id==='q-period') changePeriod(Number(e.target.value));
   });
   $('#compact').addEventListener('pointerdown',e=>{
     if(native && e.button===0 && e.target.closest('.drag') && !e.target.closest('button')){

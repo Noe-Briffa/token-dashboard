@@ -531,25 +531,6 @@ function renderAdtention(balance) {
 function renderPricing(rows) {
   $('#pricing-rows').innerHTML = rows.map((row) => `<tr data-platform="${escape(row.platform)}" data-model="${escape(row.model)}"><td class="muted">${escape(row.platform)}</td><td><input class="model-color" type="color" name="color" value="${colorInputValue(row.color || modelColor(row.model))}" aria-label="Couleur de ${escape(row.model)}"></td><td>${escape(row.model)}</td>${[['input_usd_per_million', 'input'], ['cached_input_usd_per_million', 'cached'], ['output_usd_per_million', 'output'], ['reasoning_usd_per_million', 'reasoning']].map(([field, name]) => `<td><input class="rate" type="text" inputmode="decimal" name="${name}"${name === 'reasoning' && row.platform === 'codex' ? ' disabled title="Raisonnement inclus dans la sortie pour Codex"' : ''} aria-label="${escape(row.platform)} · ${escape(row.model)} · ${name}" value="${escape(row[field])}" placeholder="-"></td>`).join('')}</tr>`).join('');
 }
-const quotaDate = new Intl.DateTimeFormat('fr-FR', { timeZone: 'Europe/Paris', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
-function forecastLabel(window) {
-  const f = window.forecast;
-  if (!window.remaining) return '<div class="pace at-risk"><strong>Quota épuisé</strong></div>';
-  if (!f) return '<div class="pace">En attente de relevés suffisants</div>';
-  const weekly = window.seconds > 86400;
-  const rate = n => (n * (weekly ? 24 : 1)).toLocaleString('fr-FR', {maximumFractionDigits:1}) + (weekly?' % / jour':' % / h');
-  const sample = f.recent ? `${f.samples} relevés sur ` + (weekly ? `${Math.round(f.hours)} h` : `${Math.round(f.hours * 60)} min`) : 'Depuis la dernière recharge';
-  const label = f.exhaustsAt ? 'Épuisement prévisionnel' : 'Solde prévu à la recharge';
-  const value = f.exhaustsAt ? quotaDate.format(new Date(f.exhaustsAt)) : `${Math.round(f.atReset)} %`;
-  const pace = window.pace;
-  const comparison = pace ? `${Math.round(pace.used)} % utilisés · ${Math.round(pace.elapsed)} % du cycle écoulé` : '';
-  return `<div class="pace${f.exhaustsAt?' at-risk':''}">
-    <div><span>${label}</span><strong>${value}</strong></div>
-    <div><span>Rythme actuel</span><strong>${rate(f.hourly)}</strong></div>
-    <div><span>Maximum pour tenir</span><strong>${rate(f.sustainableHourly)}</strong></div>
-    <small>Confiance ${f.confidence}${f.personalized?' · Horaires habituels':''} · ${sample}${comparison?' · '+comparison:''}</small>
-  </div>`;
-}
 function renderSplit(s) {
   const parts = tokenParts(s);
   const total = parts.reduce((sum, [, , value]) => sum + value, 0);
@@ -1119,7 +1100,6 @@ setPeriod();
 updateTokenThresholdState();
 watchTips();
 const dashboard = createDashboard({
-  forecastLabel,
   onTheme(theme) { themePreference = theme; applyTheme(theme); },
   onTab(key) { load().then(()=>{if(key!=='settings') requestRefresh();}); },
 });
