@@ -44,6 +44,7 @@ jobs:
           node scripts/sync-version.cjs --check
       - run: npm ci --ignore-scripts
       - run: npm test
+      - run: npm run prepare:tauri-runtime
       - run: cargo test --release --locked --manifest-path src-tauri/Cargo.toml
       - name: Compiler Tauri et le programme d’installation
         run: npm run tauri:build -- -- --locked
