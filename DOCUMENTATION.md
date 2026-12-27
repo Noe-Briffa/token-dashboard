@@ -50,12 +50,12 @@ L'interface cherche une apparence calme, précise et experte. Elle évite les da
 
 ### Prérequis
 
-- Node.js `22.5` ou plus récent ;
+- Node.js `22.13` ou plus récent ;
 - Git pour le clonage et la fonction de mise à jour intégrée ;
 - Codex installé et utilisé pour disposer de données Codex ;
 - OpenCode installé et utilisé pour disposer de données OpenCode.
 
-Le projet utilise les API natives de Node.js. Il n'a aucune dépendance npm déclarée et ne nécessite donc pas de `npm install` pour fonctionner.
+Le serveur web utilise les API natives de Node.js. Les dépendances npm de développement servent aux applications Tauri et Electron. Utiliser Node.js 24 LTS pour les builds.
 
 ### Cloner le projet
 
@@ -203,7 +203,7 @@ Cela signifie qu'il n'est pas exposé directement aux autres machines du réseau
 Au démarrage :
 
 1. le dossier `data/` est créé s'il n'existe pas ;
-2. `data/usage.sqlite` est ouvert ;
+2. la base locale `usage.sqlite` est ouverte ;
 3. le schéma et les migrations SQLite sont appliqués ;
 4. le serveur commence à répondre ;
 5. une première collecte est lancée environ une seconde après l'écoute ;
@@ -227,6 +227,7 @@ Codex est lu depuis :
 
 ```text
 ~/.codex/sessions
+~/.codex/archived_sessions
 ```
 
 L'authentification locale est lue depuis :
@@ -235,17 +236,17 @@ L'authentification locale est lue depuis :
 ~/.codex/auth.json
 ```
 
-Le chemin est construit avec le dossier utilisateur courant. Il n'est donc pas codé en dur sur un nom de compte Windows ou macOS.
+La variable `CODEX_HOME` remplace la racine `~/.codex` pour les sessions, les archives et l’authentification.
 
 ### Découverte des fichiers
 
-Le collecteur parcourt récursivement `~/.codex/sessions` et récupère les fichiers terminant par `.jsonl`.
+Le collecteur parcourt les dossiers de sessions et d’archives. Il décompresse les fichiers `.jsonl.zst` en flux dans le processus de collecte, avec le même lecteur de lignes que pour les fichiers `.jsonl`. Il ne crée aucune copie décompressée sur disque. Lorsque les deux formes coexistent, le journal en clair est prioritaire. L’application mémorise dans SQLite le chemin, la taille et la date de modification des fichiers. Un fichier modifié pendant une collecte sera relu à la suivante. En l’absence de fichiers ou en cas d’échec de décompression, la dernière collecte réussie reste disponible.
 
-Si le dossier n'existe pas, le collecteur renvoie zéro fichier et ne supprime pas les anciennes données SQLite. Cela protège l'historique contre une absence temporaire du dossier source.
+Les relevés des anciennes versions sans compteur d’appels sont conservés si leur fichier a disparu. Le tableau de bord signale les tokens concernés. Un fichier retrouvé, même déplacé dans les archives, remplace ses anciens relevés.
 
 ### Parsing JSONL
 
-Chaque ligne est analysée comme un objet JSON. Les lignes invalides sont ignorées afin qu'une ligne corrompue ne rende pas tout le fichier inutilisable.
+Le lecteur extrait les horodatages et décode les lignes utiles au calcul. Les lignes invalides sont ignorées afin qu'une ligne corrompue ne rende pas tout le fichier inutilisable.
 
 Le parser cherche notamment :
 
@@ -265,7 +266,7 @@ Les catégories suivies sont :
 - `reasoning_output_tokens` ;
 - `total_tokens`.
 
-Si un compteur cumulé redescend, le snapshot précédent est remplacé et aucun delta négatif n'est importé.
+Un premier relevé peut inclure le dernier appel dans `last_token_usage`. Il est compté si ce dernier appel correspond au cumul ou si `history_base` indique une reprise. Un premier cumul ambigu sert de référence. Un compteur répété ne crée aucun appel. Si le compteur redémarre, le nouveau cumul constitue l’apport du relevé.
 
 ### Découpage temporel
 
@@ -281,18 +282,13 @@ Une session qui change de modèle ou qui traverse plusieurs jours peut donc prod
 
 ### Gestion des reprises et forks
 
-Les fichiers de reprise peuvent contenir des compteurs qui recommencent à partir d'une valeur déjà observée. Les identifiants sont scoppés au fichier source afin d'éviter les collisions et les deltas sont calculés par fichier.
+Les fichiers de reprise peuvent commencer par le dernier appel d’un journal précédent. Le collecteur compare l’identifiant du fil, les compteurs cumulés et ceux du dernier appel. Il retire le premier relevé de la reprise uniquement si un autre fichier du même fil se termine sur ces mêmes compteurs à une date antérieure. La comparaison reste valable après redémarrage grâce aux compteurs conservés dans le cache SQLite. Si le retour ou la suppression d’une source change le statut d’une reprise inchangée, le collecteur recalcule la projection. Le nombre de sessions est calculé par identifiant de session distinct, y compris quand une session utilise plusieurs modèles.
 
 Les fichiers sans activité réelle ne créent pas de fausses sessions utiles.
 
 ### Plateforme et agent
 
-Les sessions Codex sont enregistrées avec :
-
-- plateforme : `codex` ;
-- fournisseur : `openai` ;
-- agent : `Codex Desktop` si l'origine le permet ;
-- sinon agent : `Codex CLI`.
+La plateforme est `codex`. Le fournisseur est lu dans `model_provider`, avec `openai` par défaut. Les relevés distinguent Codex Desktop, Codex CLI et les sous-agents.
 
 ### Correction de projet spécifique
 
@@ -373,7 +369,7 @@ La projection OpenCode est reconstruite à chaque collecte :
 
 Ce choix évite de conserver des sessions fantômes.
 
-Dans l'application Electron, la lecture OpenCode est exécutée dans un processus Node isolé. Le processus traite la base source puis renvoie uniquement la projection au serveur principal ; sa mémoire native est ainsi libérée à la fin de la collecte. Une collecte OpenCode lourde n'est relancée qu'au maximum toutes les cinq minutes, même si l'interface se rafraîchit toutes les quinze secondes.
+La lecture OpenCode est exécutée dans un processus Node isolé. Le processus traite la base source puis renvoie uniquement la projection au serveur principal ; sa mémoire native est ainsi libérée à la fin de la collecte. Une collecte OpenCode lourde n'est relancée qu'au maximum toutes les cinq minutes, même si l’interface se rafraîchit chaque minute.
 
 ## 8. Base SQLite
 
@@ -446,15 +442,9 @@ Cette table conserve les réglages internes, notamment l'activation du traitemen
 
 Les valeurs sont stockées en texte et initialisées automatiquement à la création de la base.
 
-### Repartir de zéro
+### Sauvegarde
 
-Pour supprimer l'historique local :
-
-1. arrêter le serveur ;
-2. supprimer `data/usage.sqlite` ;
-3. redémarrer l'application.
-
-La base et son schéma seront recréés automatiquement.
+Une fois le serveur et l’application arrêtés, sauvegarder tout le dossier de données. Le chemin Windows est `%APPDATA%\ai-usage-monitor\data`. Une nouvelle collecte ne permet pas de retrouver les tarifs, les quotas et les relevés dont les fichiers ont disparu.
 
 ## 9. Interface utilisateur
 
@@ -472,20 +462,9 @@ L'en-tête affiche :
 
 ### Filtres
 
-Les contrôles disponibles sont :
+Codex est sélectionné à l’ouverture. Choisir OpenCode ou toutes les plateformes déclenche la lecture de la base OpenCode. Les sélecteurs donnent accès à l’agent, à la mesure (tokens ou estimation API) et à la période. Les périodes prédéfinies couvrent 1, 7, 14, 30, 90, 180 ou 365 jours. Une plage personnalisée peut couvrir jusqu’à 3 660 jours.
 
-- métrique : `Tokens` ou `Coût` ;
-- mode de coût : `Estimation API` ou `Coût payé` ;
-- abonnement : interrupteur `Abonnement` ; actif par défaut, il met à zéro le coût payé des usages couverts sans réimporter ;
-- période : 7, 14, 30, 90, 180 ou 365 derniers jours ;
-- période personnalisée avec date de début et date de fin ;
-- seuil minimum de tokens en millions.
-
-La valeur par défaut du seuil est `10`, soit `10 M tokens`.
-
-Le seuil filtre les modèles, plateformes et projets qui n'atteignent pas le minimum. Il s'applique à l'affichage des répartitions et non à la suppression des données en base.
-
-Les filtres plateforme, agent, modèle et projet existent dans le code et peuvent être remplis par les interactions de l'interface, notamment en cliquant sur les légendes des donuts.
+Le seuil initial est zéro. Les graphiques regroupent sous « Autres » les valeurs inférieures au seuil, exprimé en millions de tokens. Le filtre de projet correspond au nom de dossier affiché. Les sélections de projet et de modèle restent visibles jusqu’à leur suppression.
 
 ### Métriques principales
 
@@ -495,7 +474,7 @@ Le bandeau de métriques affiche :
 - total de tokens ;
 - taux de prompt cache, séparé entre Codex et OpenCode ;
 - modèle principal ;
-- estimation API ou coût payé selon le mode choisi.
+- estimation API avec indication des tarifs manquants.
 
 Les valeurs sont recalculées à partir de la réponse `/api/data` et du filtre de période courant.
 
@@ -520,7 +499,7 @@ L'économie estimée utilise la différence entre le prix d'entrée normal et le
 Trois graphiques circulaires affichent la répartition selon :
 
 1. modèle ;
-2. plateforme ;
+2. agent pour une seule plateforme ou plateforme en vue combinée ;
 3. projet.
 
 Chaque légende est interactive. Cliquer sur un élément active le filtre correspondant. Cliquer à nouveau ou utiliser l'action `Tous` retire le filtre.
@@ -571,7 +550,7 @@ Elle affiche :
 - total sur la période ;
 - pic journalier et horaire.
 
-Les couleurs représentent des niveaux d'activité. Les seuils visuels sont actuellement basés sur 20, 40, 60 et 80 millions de tokens, avec une échelle relative pour les totaux de lignes et de colonnes.
+Les seuils s’adaptent à l’activité de la semaine. Chaque session compte une fois par cellule horaire. Les totaux de jour et de semaine additionnent les tokens.
 
 ### Limites Codex
 
@@ -585,7 +564,7 @@ Le bandeau des limites affiche :
 
 Sous `20 %` restant, la limite est signalée comme basse.
 
-Les plans Pro exposent uniquement la fenêtre hebdomadaire, sans fenêtre cinq heures : le bandeau affiche alors la seule barre `Hebdo`. L'affectation ne dépend pas de l'ordre renvoyé par l'API mais de la durée de chaque fenêtre (`limit_window_seconds` : `18000` cinq heures, `604800` hebdo).
+Si seule la fenêtre hebdomadaire est disponible, le bandeau affiche une barre pleine largeur. La durée permet de distinguer les fenêtres de cinq heures et d’une semaine.
 
 Les états possibles incluent notamment :
 
@@ -604,7 +583,21 @@ En cas d'échec après un succès, les dernières valeurs connues peuvent être 
 
 L'historique est masqué par défaut et peut être affiché avec le bouton prévu dans le bandeau des limites.
 
-La courbe est affichée uniquement après l'accumulation d'au moins quatre points. Elle contient les deux séries cinq heures et hebdomadaire sur les sept derniers jours disponibles.
+La courbe est affichée uniquement après l'accumulation d'au moins quatre points. Elle utilise les fenêtres disponibles sur les sept derniers jours.
+
+### Projection de consommation
+
+La projection compare le rythme moyen observé au nombre de points de pourcentage encore disponibles par heure ou par jour jusqu’à la remise à zéro. Elle part du pourcentage renvoyé par Codex. La conversion des tokens en quota dépend du service et n’intervient pas dans ce calcul.
+
+Le calcul exige une durée reconnue et une date de renouvellement valide. Au démarrage, il utilise le pourcentage consommé depuis le début de la fenêtre après au moins quinze minutes sur cinq heures ou deux heures sur une semaine. Il privilégie ensuite les relevés récents du même plan et de la même remise à zéro. Pour la fenêtre de cinq heures, la période observée couvre au maximum une heure, avec trente minutes au minimum. Pour la semaine, elle couvre au maximum une journée, avec six heures au minimum.
+
+Une hausse du solde interrompt la série. Les réponses périmées, les fenêtres inconnues et les données insuffisantes ne produisent pas de date. Une projection reste indicative, notamment quand les horaires de travail varient.
+
+### Conversations et sous-agents
+
+Le panneau ouvert demande `/api/data?conversations=1` avec les filtres actifs. Les agrégats de chaque fil contiennent les modèles, les appels, les tokens et le coût estimé. Les parts sont calculées sur le total filtré de la conversation. La recherche par nom d’agent limite les lignes détaillées sans modifier ce dénominateur.
+
+Les libellés proviennent de la table `threads` du fichier `state_N.sqlite` le plus récent sous `CODEX_HOME` ou `~/.codex`. La connexion est en lecture seule. Les titres automatiques identiques au premier message, multilignes ou dépassant 140 caractères sont écartés. Un index absent ou incompatible laisse les identifiants visibles.
 
 La préférence d'affichage est conservée dans `localStorage` sous `usage-monitor-history`.
 
@@ -615,13 +608,11 @@ La section repliable `Prix des modèles` permet de saisir, en USD par million de
 - input ;
 - cache ;
 - output ;
-- reasoning ;
-- écriture cache (`cache_write`) ;
-- coût à la minute (`per_minute`, informatif).
+- raisonnement pour OpenCode.
 
-Les tarifs sont enregistrés dans SQLite. Modifier les prix recalcule les coûts sans réimporter les sessions.
+Les champs `cache_write` et `per_minute` restent disponibles dans l’API. Les sauvegardes sont transactionnelles. Une erreur sur une ligne invalide toute la sauvegarde.
 
-Les nouveaux modèles détectés sont ajoutés automatiquement avec des prix nuls. Cela évite de bloquer l'import, mais ces lignes valent prix manquant : le dashboard signale leurs tokens et leur nombre jusqu'à la saisie des tarifs ou la présence d'un coût rapporté.
+Les nouveaux modèles Codex pris en charge sont initialisés aux tarifs Standard décrits dans le [README](README.md#calcul-des-coûts). Les prix existants sont conservés. Une ligne à zéro signale un tarif manquant, sauf pour un modèle portant le suffixe `-free`.
 
 Les deltas Codex sans modèle prouvé (ni contexte de tour, ni modèle de session, ni modèle unique) sont attribués à `Modèle incertain`, une ligne filtrable exclue du top modèle.
 
@@ -686,25 +677,11 @@ collectCodexAsync(db)
 collectOpenCodeAsync(db)
 ```
 
-Les collecteurs isolés renvoient leurs lignes normalisées au serveur principal. Le worker utilise aussi un garbage collector explicite quand il est disponible.
+Les collecteurs renvoient leurs lignes normalisées au serveur. La route `GET /api/refresh/status` permet de suivre le traitement. Le premier affichage utilise le cache local. La vue Codex appelle `POST /api/refresh?platform=codex` et laisse OpenCode au repos. Sans ce paramètre, les deux plateformes et les skills OpenCode sont actualisés.
 
-La route `GET /api/refresh/status` permet de suivre la collecte jusqu'à sa fin. Le dashboard recharge alors les données locales et affiche le nombre de sessions importées ou l'erreur rencontrée.
+### Actualisation automatique
 
-### Actualisation automatique actuelle
-
-L'interface relance une actualisation complète toutes les quinze secondes :
-
-```javascript
-setInterval(() => {
-  load(true);
-  loadLimits();
-  checkVersion();
-}, 15000);
-```
-
-Cela permet d'afficher automatiquement les nouvelles sessions sans cliquer sur `Actualiser`.
-
-Une promesse partagée évite de lancer plusieurs collectes simultanées lorsque deux actualisations se chevauchent.
+Un onglet visible demande une actualisation chaque minute et au retour au premier plan. La lecture des données en cache reste disponible pendant la collecte.
 
 ### Limites Codex et cache réseau
 
@@ -922,17 +899,17 @@ OpenCode : (input_tokens * prix_input
 
 Les prix sont stockés en USD par million de tokens. Le total tokens suit la même logique : côté Codex le cache est exclu du total car déjà contenu dans l'entrée.
 
-Si aucun prix n'est défini, la valeur correspondante vaut zéro. Une ligne tarifée entièrement à zéro vaut prix manquant : l'interface signale les tokens et modèles concernés.
+Pour GPT-6.3 Astra et GPT-6.2 Sol via OpenAI dans Codex, les appels dépassant 272 000 tokens d’entrée sont regroupés séparément (`long_context`). La majoration double les prix d’entrée et de lecture du cache et multiplie le prix de sortie par 1,5. Les valeurs sont des estimations Standard.
 
 ### Coût payé
 
 Lorsque le réglage d'abonnement est actif :
 
-- les sessions Codex portées par le fournisseur OpenAI (ou un modèle OpenAI reconnu) sont considérées comme couvertes ;
+- les sessions Codex avec fournisseur OpenAI ou sans fournisseur renseigné sont considérées comme couvertes ;
 - les sessions OpenCode portant un modèle OpenAI reconnu avec fournisseur OpenAI sont considérées comme couvertes ;
 - les autres sessions utilisent l'estimation tarifaire.
 
-Le dashboard permet donc de comparer le coût théorique API avec le coût effectivement attribué à l'utilisateur.
+Le champ `paid_cost` de l’API modélise cette hypothèse. Il ne permet pas de connaître une facture réelle.
 
 ### Économie du cache
 
@@ -977,8 +954,9 @@ Le token est lu depuis le fichier d'authentification local et placé dans l'en-t
 ### Limites de sécurité
 
 - le serveur n'a pas de système d'authentification ;
-- la protection repose sur l'écoute loopback, et les requêtes POST exigent en plus un en-tête `Host` ou `Origin` loopback (retour `403` sinon) ;
-- les corps JSON n'ont pas de limite de taille explicite ;
+- le serveur vérifie l’hôte local et la concordance de l’origine HTTP lorsqu’elle est fournie ;
+- les corps JSON sont limités à 1 Mio ;
+
 - l'endpoint de mise à jour peut exécuter `git pull` dans le répertoire du projet ;
 - si le serveur est modifié pour écouter sur une adresse réseau, une authentification devra être ajoutée avant toute exposition.
 
@@ -1015,19 +993,14 @@ Les tests couvrent notamment :
 - démarrage du serveur avant la fin de la collecte ;
 - présence des 168 cellules de heatmap.
 
-### Résultat connu au dernier contrôle
+### Contrôles de régression
 
-```text
-14 tests
-14 réussites
-0 échec
-```
+Les tests couvrent notamment les reprises, les sous-agents, les archives, le cache après réouverture, les tarifs Standard, les migrations, les changements d’heure à Paris et la sauvegarde transactionnelle des prix.
 
 ### Ce qui n'est pas couvert automatiquement
 
 - rendu visuel navigateur complet ;
 - responsive réel sur plusieurs tailles d'écran ;
-- endpoint pricing par tests dédiés ;
 - endpoint update par tests dédiés ;
 - endpoint ADtention réel ;
 - tests end-to-end du bouton d'actualisation ;
@@ -1039,7 +1012,7 @@ Les tests couvrent notamment :
 
 Symptôme : le serveur ne démarre pas ou `node:sqlite` est indisponible.
 
-Solution : installer Node.js `22.5` ou plus récent.
+Solution : installer Node.js `22.13` ou plus récent.
 
 ```powershell
 node --version
@@ -1061,6 +1034,7 @@ Vérifier que le dossier existe :
 
 ```text
 ~/.codex/sessions
+~/.codex/archived_sessions
 ```
 
 Puis lancer :
@@ -1101,7 +1075,7 @@ Les tarifs sont conservés dans SQLite. Ils n'ont pas besoin d'être saisis à c
 
 ### Repartir d'une base vide
 
-Arrêter le serveur, supprimer `data/usage.sqlite`, puis redémarrer.
+Pour tester une base vide sans effacer l’historique, utiliser un dossier temporaire pour `AI_USAGE_DATA_DIR` et `AI_USAGE_LEGACY_DATA_DIR`.
 
 ### L'interface semble ancienne après une mise à jour
 
@@ -1109,13 +1083,9 @@ Le serveur envoie `Cache-Control: no-store` et l'interface surveille la version 
 
 ## 16. Limites fonctionnelles connues
 
-### Pas de tableau de sessions dans l'interface actuelle
+### Détail des sessions
 
-Le README historique mentionne des sessions détaillées. La version actuelle du frontend ne présente plus de tableau ou de route dédiée aux détails individuels. Les sessions restent néanmoins présentes dans SQLite et servent aux agrégations.
-
-### Collecte fréquente
-
-L'actualisation automatique relance l'endpoint toutes les quinze secondes. Codex et OpenCode utilisent des processus isolés pour éviter de conserver leur mémoire de parsing dans le worker Electron. OpenCode conserve sa dernière projection pendant au plus cinq minutes avant une nouvelle lecture complète de la base source.
+Le tableau présente les conversations par pages de dix et applique une pagination indépendante aux agents. Les appels antérieurs à la migration sans journal disponible ne peuvent pas être reconstitués. Le temps actif est une estimation qui peut inclure des pauses.
 
 ### Schéma OpenCode externe
 
@@ -1127,29 +1097,17 @@ Les lignes invalides sont ignorées silencieusement. Le reste du fichier peut do
 
 ### Prix manquants
 
-Un modèle nouvellement découvert reçoit automatiquement des prix nuls. Une ligne entièrement à zéro vaut prix manquant : le dashboard signale le volume de tokens et le nombre de modèles concernés tant qu'aucun tarif n'est saisi et qu'aucun coût n'est rapporté.
+Une ligne sans prix connu peut être complétée dans les tarifs. Les catégories facturées séparément sans compteur local, comme les écritures de cache, restent hors estimation.
 
 ### Données locales non synchronisées
 
 La base `data/usage.sqlite` est ignorée par Git. Les données de consommation et les prix ne sont donc pas poussés vers GitHub et ne sont pas synchronisés entre plusieurs machines.
 
-## 17. Historique récent du projet
+## 17. Version 0.1.15
 
-Les dernières évolutions importantes incluent :
+La version 0.1.15 élimine les doubles comptes à la reprise d’une conversation. La première collecte reconstruit l’index des journaux. Les versions Windows sont publiées par GitHub Actions à chaque nouveau tag stable après validation et compilation.
 
-- ajout de la heatmap d'activité ;
-- amélioration du graphique d'historique des limites ;
-- stabilisation des couleurs des modèles ;
-- retrait du panneau de sessions de l'interface ;
-- ajout des totaux journaliers ;
-- ajout d'un seuil minimum de tokens ;
-- actualisation automatique complète des tokens toutes les quinze secondes.
-
-Dernier commit connu au moment de cette documentation :
-
-```text
-43ff5c2 fix: actualise automatiquement les tokens
-```
+La version 0.1.14 importe les archives Codex Zstandard et distingue les tokens hors cache des lectures en cache. La version 0.1.13 a introduit le détail par conversation et sous-agent ainsi que la projection des quotas.
 
 ## 18. Guide d'utilisation courant
 
@@ -1163,26 +1121,18 @@ Dernier commit connu au moment de cette documentation :
 
 ### Chercher le coût théorique
 
-1. sélectionner `Coût` ;
-2. sélectionner `Estimation API` ;
-3. vérifier les tarifs dans `Prix des modèles` ;
-4. consulter le coût total et les répartitions.
+1. Choisir « Coût API estimé ».
+2. Vérifier les prix dans « Prix des modèles ».
+3. Examiner les répartitions et les sessions les plus consommatrices.
 
-### Comparer avec le coût payé
-
-1. sélectionner `Coût` ;
-2. sélectionner `Coût payé` ;
-3. comparer la valeur avec `Estimation API` ;
-4. vérifier que les abonnements et modèles OpenAI sont identifiés comme prévu.
-
-### Masquer les petits modèles
+### Regrouper les petits modèles
 
 Dans le champ de seuil, saisir par exemple :
 
 10
 ```
 
-Cela affiche les éléments atteignant au moins `10 M tokens` dans les répartitions.
+Les éléments sous le seuil sont regroupés dans « Autres ».
 
 ### Explorer un modèle ou un projet
 
@@ -1190,7 +1140,7 @@ Cliquer sur son élément dans la légende d'un donut. Le dashboard applique alo
 
 ### Examiner les quotas
 
-Lire les deux barres `5 heures` et `Hebdo`. Si le graphique historique est souhaité, cliquer sur `Afficher le graphique`.
+Lire les fenêtres renvoyées pour le compte et la projection sous chaque barre. Pour consulter les relevés précédents, cliquer sur `Afficher le graphique`.
 
 ### Actualiser immédiatement
 
@@ -1200,7 +1150,7 @@ Cliquer sur `Actualiser`. L'application relance les collecteurs, recharge les m�
 
 Pour préserver le comportement du projet :
 
-- conserver Node.js `>=22.5` ;
+- conserver Node.js `>=22.13` ;
 - garder les sources externes en lecture seule ;
 - ne pas versionner `data/usage.sqlite` ;
 - tester les transformations de tokens avant les changements de collecteur ;

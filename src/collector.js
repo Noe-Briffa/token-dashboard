@@ -2,16 +2,21 @@ import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import { spawn, spawnSync } from 'node:child_process';
+import zlib from 'node:zlib';
+import { pipeline } from 'node:stream/promises';
+import { Writable } from 'node:stream';
 import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
 
-export const defaultCodexRoot = () => path.join(os.homedir(), '.codex', 'sessions');
-export const defaultCodexAuth = () => path.join(os.homedir(), '.codex', 'auth.json');
+const codexHome = () => process.env.CODEX_HOME || path.join(os.homedir(), '.codex');
+export const defaultCodexRoot = () => path.join(codexHome(), 'sessions');
+export const defaultCodexAuth = () => path.join(codexHome(), 'auth.json');
 export const defaultOpenCodeDatabase = () => path.join(os.homedir(), '.local', 'share', 'opencode', 'opencode.db');
 
 export function openDatabase(file) {
   const db = new DatabaseSync(file);
   db.exec(`
+    PRAGMA busy_timeout = 5000;
     PRAGMA journal_mode = WAL;
     CREATE TABLE IF NOT EXISTS sessions (
       id TEXT PRIMARY KEY, agent TEXT NOT NULL, source_path TEXT NOT NULL UNIQUE,
@@ -27,6 +32,7 @@ export function openDatabase(file) {
   if (!columns.has('platform')) db.exec("ALTER TABLE sessions ADD COLUMN platform TEXT NOT NULL DEFAULT 'codex'");
   if (!columns.has('reported_cost_usd')) db.exec('ALTER TABLE sessions ADD COLUMN reported_cost_usd REAL');
   if (!columns.has('provider')) db.exec('ALTER TABLE sessions ADD COLUMN provider TEXT');
+  if (!columns.has('long_context')) db.exec('ALTER TABLE sessions ADD COLUMN long_context INTEGER NOT NULL DEFAULT 0');
   if (!columns.has('model_calls')) db.exec('ALTER TABLE sessions ADD COLUMN model_calls INTEGER NOT NULL DEFAULT 0');
   db.exec(`
     CREATE TABLE IF NOT EXISTS model_pricing (
@@ -60,6 +66,10 @@ export function openDatabase(file) {
     INSERT OR IGNORE INTO app_settings (key, value) SELECT 'openai_subscription', value FROM app_settings WHERE key='codex_desktop_subscription';
     INSERT OR IGNORE INTO app_settings (key, value) VALUES ('openai_subscription', 'true');
   `);
+  const historyCols = new Set(db.prepare('PRAGMA table_info(limits_history)').all().map((c) => c.name));
+  for (const column of ['primary_reset', 'secondary_reset']) {
+    if (!historyCols.has(column)) db.exec(`ALTER TABLE limits_history ADD COLUMN ${column} TEXT`);
+  }
   const pricingCols = new Set(db.prepare('PRAGMA table_info(model_pricing)').all().map((c) => c.name));
   if (!pricingCols.has('cache_writes_usd_per_million')) db.exec('ALTER TABLE model_pricing ADD COLUMN cache_writes_usd_per_million REAL');
   if (!pricingCols.has('provider')) db.exec('ALTER TABLE model_pricing ADD COLUMN provider TEXT');
@@ -67,30 +77,32 @@ export function openDatabase(file) {
   if (!pricingCols.has('per_minute_usd')) db.exec('ALTER TABLE model_pricing ADD COLUMN per_minute_usd REAL');
   if (!pricingCols.has('color')) db.exec('ALTER TABLE model_pricing ADD COLUMN color TEXT');
   db.exec("DELETE FROM model_pricing WHERE platform='opencode' AND model LIKE '{%\"id\"%'");
-  db.exec("UPDATE model_pricing SET input_usd_per_million=0, cached_input_usd_per_million=0, output_usd_per_million=0, reasoning_usd_per_million=0, updated_at=datetime('now') WHERE model LIKE 'muse-spark-%-free'");
-  // seed / fix Muse Spark 1.2 Contributor: $0.10 in / $0.002 cached / $0.20 out (Contributor tier, Meta)
-  try {
-    for (const p of ['codex','opencode']) {
-      db.prepare("INSERT OR IGNORE INTO model_pricing (platform, model, input_usd_per_million, cached_input_usd_per_million, output_usd_per_million, reasoning_usd_per_million, provider, pricing_unit, updated_at) VALUES (?, 'muse-spark-1.2-contributor-free', 0.10, 0.002, 0.20, 0.20, 'meta', 'per_1M_tokens', datetime('now'))").run(p);
-    }
-  } catch {}
+  // Les anciennes sauvegardes plaçaient l'unité dans le champ numérique du prix par minute.
+  db.exec("UPDATE model_pricing SET per_minute_usd=NULL WHERE pricing_unit='per_1M_tokens' AND per_minute_usd='per_1M_tokens'");
+  db.exec("UPDATE model_pricing SET provider=pricing_unit, pricing_unit='per_1M_tokens', per_minute_usd=CAST(provider AS REAL) WHERE pricing_unit='openai' AND per_minute_usd IN ('per_1M_tokens','openai') AND (provider IS NULL OR CAST(CAST(provider AS REAL) AS TEXT)=provider)");
+  db.exec("UPDATE model_pricing SET input_usd_per_million=0, cached_input_usd_per_million=0, output_usd_per_million=0, reasoning_usd_per_million=0 WHERE model LIKE 'muse-spark-%-free' AND input_usd_per_million=0.1 AND cached_input_usd_per_million=0.002 AND output_usd_per_million=0.2 AND reasoning_usd_per_million=0.2");
   // fix historic opencode totals that excluded cached reads (total = input+output+reasoning)
   try { db.exec("UPDATE sessions SET total_tokens = input_tokens + cached_input_tokens + output_tokens + reasoning_tokens WHERE platform='opencode' AND total_tokens = input_tokens + output_tokens + reasoning_tokens AND cached_input_tokens > 0"); } catch {}
   return db;
 }
 
 function filesUnder(root) {
-  if (!fs.existsSync(root)) return [];
   const found = [];
   const visit = (directory) => {
     for (const entry of fs.readdirSync(directory, { withFileTypes: true })) {
       const item = path.join(directory, entry.name);
       if (entry.isDirectory()) visit(item);
-      else if (entry.isFile() && entry.name.endsWith('.jsonl')) found.push(item);
+      else if (entry.isFile() && /\.jsonl(?:\.zst)?$/.test(entry.name)) found.push(item);
     }
   };
-  visit(root);
-  return found.sort();
+  if (fs.existsSync(root)) visit(root);
+  if (root === defaultCodexRoot()) {
+    const archive = path.join(codexHome(), 'archived_sessions');
+    if (fs.existsSync(archive)) visit(archive);
+  }
+  // Pendant la compression ou le déplacement, le même journal peut exister sous les deux formes.
+  const plain = new Set(found.filter((file) => file.endsWith('.jsonl')).map((file) => path.basename(file)));
+  return found.filter((file) => !file.endsWith('.zst') || !plain.has(path.basename(file, '.zst'))).sort();
 }
 
 function statSignature(file) {
@@ -105,39 +117,72 @@ function sourceSignature(files) {
 }
 
 function openCodeSignature(file) {
-  const main = fs.statSync(file);
-  let walSize = 0;
-  try { walSize = fs.statSync(`${file}-wal`).size; } catch {}
-  return `${file}:${main.size}:${main.mtimeMs}:wal:${walSize}`;
+  return sourceSignature([file, `${file}-wal`]);
+}
+
+function lineReader(onLine) {
+  let parts = [];
+  const emit = (tail) => {
+    const line = parts.length ? Buffer.concat([...parts, tail]) : tail;
+    parts = [];
+    // Les réponses et pièces jointes peuvent occuper plusieurs Mo. Seul leur horodatage sert.
+    const head = line.toString('utf8', 0, 160);
+    onLine(/"type"\s*:\s*"(response_item|compacted)"/.test(head) ? head : line.toString('utf8'));
+  };
+  return {
+    push(block) {
+      let start = 0;
+      for (let i = block.indexOf(10); i !== -1; i = block.indexOf(10, start)) {
+        emit(block.subarray(start, i));
+        start = i + 1;
+      }
+      if (start < block.length) parts.push(Buffer.from(block.subarray(start)));
+    },
+    end() { if (parts.length) emit(Buffer.alloc(0)); },
+  };
 }
 
 function readLinesSync(file, onLine) {
   const descriptor = fs.openSync(file, 'r');
-  const buffer = Buffer.allocUnsafe(64 * 1024);
-  let parts = [];
-  const emit = () => { onLine(Buffer.concat(parts).toString('utf8')); parts = []; };
+  const buffer = Buffer.allocUnsafe(256 * 1024);
+  const lines = lineReader(onLine);
   try {
     let bytesRead;
     while ((bytesRead = fs.readSync(descriptor, buffer, 0, buffer.length, null)) > 0) {
-      let start = 0;
-      for (let i = 0; i < bytesRead; i++) {
-        if (buffer[i] === 10) { parts.push(Buffer.from(buffer.subarray(start, i))); emit(); start = i + 1; }
-      }
-      if (start < bytesRead) parts.push(Buffer.from(buffer.subarray(start, bytesRead)));
+      lines.push(buffer.subarray(0, bytesRead));
     }
-    if (parts.length) emit();
+    lines.end();
   } finally { fs.closeSync(descriptor); }
+}
+
+async function readZstdLines(file, onLine) {
+  if (!zlib.createZstdDecompress) throw new Error('Node.js 24 requis pour lire les archives Codex Zstandard.');
+  const lines = lineReader(onLine);
+  await pipeline(fs.createReadStream(file, { highWaterMark: 512 * 1024 }),
+    zlib.createZstdDecompress({ chunkSize: 512 * 1024 }),
+    new Writable({
+      write(block, encoding, done) {
+        try { lines.push(block); done(); } catch (error) { done(error); }
+      },
+    }));
+  lines.end();
 }
 
 const integer = (value) => Number.isFinite(Number(value)) ? Number(value) : 0;
 const timestampMs = (value) => Number.isNaN(Date.parse(value || '')) ? null : Date.parse(value);
 const parisHour = new Intl.DateTimeFormat('en-GB', { timeZone: 'Europe/Paris', hour: '2-digit', hourCycle: 'h23' });
 const codexCaches = new WeakMap();
-const codexAsyncCaches = new WeakMap(); // signatures par fichier pour le worker incremental
+
 const openCodeCaches = new WeakMap();
 const openCodeSkillCaches = new WeakMap();
 const OPEN_CODE_REFRESH_INTERVAL_MS = 5 * 60 * 1000;
 const OPEN_CODE_SKILLS_INTERVAL_MS = 15 * 60 * 1000;
+
+// Tarifs Standard, USD par million de tokens. Voir les fiches OpenAI liées dans le README.
+const codexPricing = new Map([
+  ['gpt-6.3-astra', { input: 8, cached: 0.4, output: 40 }],
+  ['gpt-6.2-sol', { input: 2, cached: 0.1, output: 10 }],
+]);
 
 // Familles tarifaires : un nouveau modele herite du tarif famille tant que sa ligne reste a 0.
 const FAMILY_PRICING = [
@@ -160,7 +205,7 @@ export function normalizeSession(session) {
     endedAt: clampFuture(session.endedAt || null), durationSeconds: integer(session.durationSeconds),
     input: integer(session.input), cached: integer(session.cached), output: integer(session.output),
     reasoning: integer(session.reasoning), total: integer(session.total),
-    modelCalls: integer(session.modelCalls),
+    modelCalls: integer(session.modelCalls), longContext: Boolean(session.longContext),
     reportedCost: session.reportedCost == null || session.reportedCost === '' ? null : (Number.isFinite(Number(session.reportedCost)) ? Number(session.reportedCost) : null)
   };
 }
@@ -176,14 +221,70 @@ const applyProjectOverride = (project) => {
 };
 
 export function parseCodexSession(file) {
+  const parser = codexParser(file);
+  readLinesSync(file, parser.onLine);
+  return parser.finish();
+}
+
+// Seule la première mesure d'une reprise peut répéter le dernier appel d'un autre journal.
+// Les compteurs et l'identifiant du fil distinguent les appels de même taille et les sous-agents.
+function replayFiles(boundaries) {
+  const ends = new Map(), repeated = new Set();
+  for (const [file, { end, endAt }] of boundaries) {
+    if (end && (!ends.has(end) || ends.get(end).at > endAt)) ends.set(end, { file, at: endAt });
+  }
+  for (const [file, { head, startAt }] of boundaries) {
+    const prior = ends.get(head);
+    if (prior && prior.file !== file && prior.at < startAt) repeated.add(file);
+  }
+  return repeated;
+}
+
+export async function readCodexFiles(root, files = filesUnder(root), reused = []) {
+  const sessions = [], pending = new Map(), boundaries = new Map(reused);
+  for (const file of files) {
+    const parser = codexParser(file);
+    if (file.endsWith('.zst')) await readZstdLines(file, parser.onLine);
+    else readLinesSync(file, parser.onLine);
+    const boundary = parser.boundary();
+    boundaries.set(file, boundary);
+    if (boundary.head) pending.set(file, parser.finish);
+    else {
+      const rows = parser.finish();
+      if (Array.isArray(rows)) sessions.push(...rows);
+    }
+  }
+  const repeated = replayFiles(boundaries);
+  // Une ancienne source arrivée ou retirée peut modifier le résultat d'une reprise inchangée.
+  if (reused.some(([file, info]) => Boolean(info.skipped) !== repeated.has(file))) {
+    return readCodexFiles(root);
+  }
+  for (const [file, finish] of pending) {
+    const skipped = repeated.has(file);
+    boundaries.get(file).skipped = skipped;
+    const rows = finish(skipped);
+    if (Array.isArray(rows)) sessions.push(...rows);
+  }
+  const sourceSessions = new Set(sessions.map((row) => row.id.split(/[~:]/, 1)[0])).size;
+  const result = { source: root, platform: 'codex', sourceSessions, filesRead: files.length, filesReused: reused.length, replays: repeated.size };
+  if (!boundaries.size) result.status = 'not_connected';
+  return { sessions, result, boundaries: [...boundaries] };
+}
+
+function codexParser(file) {
   let meta = {}, startedAt = null, endedAt = null;
   const snap = (candidate) => ({ input: integer(candidate.input_tokens), cached: integer(candidate.cached_input_tokens), output: integer(candidate.output_tokens), reasoning: integer(candidate.reasoning_output_tokens), total: integer(candidate.total_tokens) });
   const modelSeq = [];
   let currentModel = null;
   const buckets = new Map();
-  let previous = null;
-  const stampOnly = /"timestamp":"([^"]+)"/;
-  readLinesSync(file, (line) => {
+  let previous = null, resume = null, lastObserved = null;
+  const fingerprint = (snapshot, last) => {
+    const thread = meta.id || meta.session_id;
+    return thread && snapshot?.stamp && last?.total_tokens > 0
+      ? JSON.stringify([thread, snapshot.usage, snap(last)]) : null;
+  };
+  const stampOnly = /"timestamp"\s*:\s*"([^"]+)"/;
+  const onLine = (line) => {
     if (!line) return;
     if (!line.includes('total_token_usage') && !line.includes('session_meta') && !line.includes('turn_context')) {
       const match = stampOnly.exec(line);
@@ -194,59 +295,102 @@ export function parseCodexSession(file) {
     }
     let record;
     try { record = JSON.parse(line); } catch { return; }
-    const stamp = record.timestamp;
+    const stamp = record?.timestamp;
+    if (!record || (stamp && timestampMs(stamp) == null)) return;
     if (stamp && (!startedAt || stamp < startedAt)) startedAt = stamp;
     if (stamp && (!endedAt || stamp > endedAt)) endedAt = stamp;
-    if (record.type === 'session_meta') meta = record.payload || {};
+    // Le contexte hérité d'un sous-agent peut contenir les métadonnées du parent.
+    if (record.type === 'session_meta' && !meta.id && !meta.session_id) meta = record.payload || {};
     if (record.type === 'turn_context' && record.payload?.model) {
       currentModel = record.payload.model;
       if (!modelSeq.includes(currentModel)) modelSeq.push(currentModel);
     }
     const candidate = record.payload?.info?.total_token_usage;
-    if (!candidate) return;
+    if (!candidate || !Number.isFinite(candidate.total_tokens)) return;
     const snapshot = { stamp, usage: snap(candidate), model: currentModel };
-    if (!previous) { previous = snapshot; return; }
-    if (snapshot.usage.total < previous.usage.total) {
-      // Compteurs repartis : le snapshot vaut apport frais, pas zéro (reprise, pas abandon).
-      previous = { stamp: null, usage: { input: 0, cached: 0, output: 0, reasoning: 0, total: 0 }, model: snapshot.model };
+    const last = record.payload.info.last_token_usage;
+    if (!previous || previous.usage.total !== snapshot.usage.total) lastObserved = { snapshot, last };
+    let increment = snapshot.usage;
+    if (!previous) {
+      // Une reprise peut commencer par un cumul hérité. Vérifier le dernier appel après lecture.
+      if (!last || !Number.isFinite(last.total_tokens) || last.total_tokens > candidate.total_tokens || (last.total_tokens !== candidate.total_tokens && !meta.history_base)) {
+        previous = snapshot;
+        return;
+      }
+      increment = snap(last);
+      if (meta.history_base && increment.total > 0) resume = { snapshot, increment, key: fingerprint(snapshot, last) };
+    } else if (snapshot.usage.total >= previous.usage.total) {
+      increment = {};
+      for (const field of ['input', 'cached', 'output', 'reasoning', 'total']) increment[field] = Math.max(0, snapshot.usage[field] - previous.usage[field]);
     }
-    const day = snapshot.stamp ? new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/Paris' }).format(new Date(snapshot.stamp)) : null;
+    previous = snapshot;
+    if (increment.total <= 0) return;
+    const day = snapshot.stamp ? parisDate.format(new Date(snapshot.stamp)) : null;
     const hour = snapshot.stamp ? parisHour.format(new Date(snapshot.stamp)) : null;
-    const key = `${day || 'unknown'}\u0000${hour || ''}\u0000${snapshot.model || ''}`;
-     const delta = buckets.get(key) || { day, hour, model: snapshot.model, firstAt: snapshot.stamp, lastAt: snapshot.stamp, input: 0, cached: 0, output: 0, reasoning: 0, total: 0, calls: 0, proven: snapshot.model != null };
+    const longContext = (!meta.model_provider || meta.model_provider === 'openai') && codexPricing.has(snapshot.model) && increment.input > 272000;
+    const key = `${day || 'unknown'}\u0000${hour || ''}\u0000${snapshot.model || ''}\u0000${longContext}`;
+    const delta = buckets.get(key) || { day, hour, longContext, model: snapshot.model, firstAt: snapshot.stamp, lastAt: snapshot.stamp, input: 0, cached: 0, output: 0, reasoning: 0, total: 0, calls: 0, proven: snapshot.model != null };
+    if (resume?.snapshot === snapshot) resume.bucket = delta;
+    else if (resume?.bucket === delta && delta.calls === 1) resume.nextAt = snapshot.stamp;
     delta.firstAt = delta.firstAt || snapshot.stamp;
     delta.lastAt = snapshot.stamp || delta.lastAt;
-    for (const field of ['input', 'cached', 'output', 'reasoning', 'total']) delta[field] += Math.max(0, snapshot.usage[field] - previous.usage[field]);
+    for (const field of ['input', 'cached', 'output', 'reasoning', 'total']) delta[field] += increment[field];
+    delta.calls++;
     delta.proven = delta.proven || snapshot.model != null;
     buckets.set(key, delta);
-    previous = snapshot;
+  };
+  const boundary = () => ({
+    head: resume?.key, startAt: timestampMs(resume?.snapshot.stamp),
+    end: fingerprint(lastObserved?.snapshot, lastObserved?.last), endAt: timestampMs(lastObserved?.snapshot.stamp),
   });
-  const stem = path.basename(file, '.jsonl'); // rollout-<ts>-<uuid>[_<fork>]
+  const finish = (skip = false) => {
+    if (skip && resume?.bucket) {
+      const { bucket, increment } = resume;
+      for (const field of ['input', 'cached', 'output', 'reasoning', 'total']) bucket[field] -= increment[field];
+      bucket.firstAt = resume.nextAt;
+      bucket.calls--;
+      if (!bucket.calls) {
+        for (const [key, value] of buckets) if (value === bucket) buckets.delete(key);
+      }
+    }
+    return codexRows(file, meta, startedAt, endedAt, buckets, modelSeq, currentModel);
+  };
+  return { onLine, boundary, finish };
+}
+
+function codexRows(file, meta, startedAt, endedAt, buckets, modelSeq, currentModel) {
+  const stem = path.basename(file).replace(/\.jsonl(?:\.zst)?$/, ''); // rollout-<ts>-<uuid>[_<fork>]
   const fork = stem.includes('_') ? stem.slice(stem.lastIndexOf('_') + 1) : '';
   const sessionId = meta.session_id || meta.id || stem;
-  const fileId = fork ? `${sessionId}~${fork}` : sessionId; // ids scopés au fichier : deltas disjoints, pas de collision
+  const thread = meta.id && meta.id !== sessionId ? meta.id : '';
+  const fileId = [sessionId, thread, fork].filter(Boolean).join('~');
   const singleModel = modelSeq.length === 1 ? modelSeq[0] : null;
   const fallbackModel = currentModel || meta.model || singleModel;
   const relabeledBuckets = new Map();
   for (const bucket of buckets.values()) {
     // Sans modèle prouvé ni modèle de session, pas d'imputation silencieuse.
     if (!bucket.model) bucket.model = bucket.proven ? fallbackModel : (meta.model || singleModel || UNCERTAIN_MODEL);
-    const key = `${bucket.day || 'unknown'}\u0000${bucket.hour || ''}\u0000${bucket.model || ''}`;
+    const key = `${bucket.day || 'unknown'}\u0000${bucket.hour || ''}\u0000${bucket.model || ''}\u0000${bucket.longContext}`;
     const current = relabeledBuckets.get(key);
     if (!current) relabeledBuckets.set(key, bucket);
-    else for (const field of ['input', 'cached', 'output', 'reasoning', 'total']) current[field] += bucket[field];
+    else {
+      for (const field of ['input', 'cached', 'output', 'reasoning', 'total', 'calls']) current[field] += bucket[field];
+      current.lastAt = bucket.lastAt || current.lastAt;
+    }
   }
   const finalBuckets = relabeledBuckets;
-  const base = { platform: 'codex', provider: 'openai', agent: meta.originator === 'Codex Desktop' ? 'Codex Desktop' : 'Codex CLI', project: applyProjectOverride(meta.cwd), sourcePath: file };
+  const agent = meta.parent_thread_id || meta.source?.subagent ? 'Codex · sous-agent' : meta.originator === 'Codex Desktop' ? 'Codex Desktop' : 'Codex CLI';
+  const base = { platform: 'codex', provider: meta.model_provider || 'openai', agent, project: applyProjectOverride(meta.cwd), sourcePath: file };
   if (!finalBuckets.size) return normalizeSession({ ...base, id: fileId, model: fallbackModel, startedAt: meta.timestamp || startedAt, endedAt });
   return [...finalBuckets.values()].map((bucket) => {
     const isSingle = finalBuckets.size === 1;
     const dayStamp = bucket.day ? new Date(`${bucket.day}T12:00:00Z`).toISOString() : (meta.timestamp || startedAt);
-    const id = isSingle ? fileId : `${fileId}:${bucket.day || 'unknown'}${bucket.hour ? `:${bucket.hour}` : ''}${bucket.model ? `:${bucket.model}` : ''}`;
+    const tier = bucket.longContext ? ':long' : '';
+    const id = isSingle ? fileId : `${fileId}:${bucket.day || 'unknown'}${bucket.hour ? `:${bucket.hour}` : ''}${bucket.model ? `:${bucket.model}` : ''}${tier}`;
     const start = timestampMs(bucket.firstAt), end = timestampMs(bucket.lastAt);
     return normalizeSession({
-      ...base, id, sourcePath: isSingle ? file : `${file}:${bucket.day || 'unknown'}:${bucket.hour || 'unknown'}:${bucket.model || 'unknown'}`,
-      model: bucket.model, startedAt: bucket.firstAt || dayStamp, endedAt: bucket.lastAt || dayStamp,
+      ...base, id, sourcePath: isSingle ? file : `${file}:${bucket.day || 'unknown'}:${bucket.hour || 'unknown'}:${bucket.model || 'unknown'}${tier}`,
+      model: bucket.model, longContext: bucket.longContext, startedAt: bucket.firstAt || dayStamp, endedAt: bucket.lastAt || dayStamp,
       durationSeconds: start && end ? Math.max(0, Math.round((end - start) / 1000)) : 0,
       input: bucket.input, cached: bucket.cached, output: bucket.output, reasoning: bucket.reasoning, total: bucket.total, modelCalls: bucket.calls,
     });
@@ -255,29 +399,27 @@ export function parseCodexSession(file) {
 
 export function importSessions(db, sessions) {
   const upsert = db.prepare(`
-    INSERT OR REPLACE INTO sessions (id, platform, provider, agent, source_path, project, model, started_at, ended_at, duration_seconds, input_tokens, cached_input_tokens, output_tokens, reasoning_tokens, total_tokens, model_calls, reported_cost_usd, updated_at)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    INSERT OR REPLACE INTO sessions (id, platform, provider, agent, source_path, project, model, started_at, ended_at, duration_seconds, input_tokens, cached_input_tokens, output_tokens, reasoning_tokens, total_tokens, model_calls, long_context, reported_cost_usd, updated_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   `);
   let imported = 0;
   const seen = new Set();
-  const ensurePricing = db.prepare("INSERT OR IGNORE INTO model_pricing (platform, model, input_usd_per_million, cached_input_usd_per_million, output_usd_per_million, reasoning_usd_per_million, pricing_unit, updated_at) VALUES (?, ?, 0, 0, 0, 0, 'per_1M_tokens', datetime('now'))");
-  const currentPricing = db.prepare('SELECT input_usd_per_million, cached_input_usd_per_million, output_usd_per_million, reasoning_usd_per_million FROM model_pricing WHERE platform=? AND model=?');
-  const seedFamily = db.prepare("UPDATE model_pricing SET input_usd_per_million=?, cached_input_usd_per_million=?, output_usd_per_million=?, reasoning_usd_per_million=?, provider=COALESCE(provider,?), updated_at=datetime('now') WHERE platform=? AND model=?");
+  const ensurePricing = db.prepare(`INSERT OR IGNORE INTO model_pricing
+    (platform, model, input_usd_per_million, cached_input_usd_per_million, output_usd_per_million,
+     reasoning_usd_per_million, provider, pricing_unit, updated_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, 'per_1M_tokens', datetime('now'))`);
   for (const raw of sessions) {
     const item = normalizeSession(raw);
-    upsert.run(item.id, item.platform, item.provider, item.agent, item.sourcePath, item.project, item.model, item.startedAt, item.endedAt, item.durationSeconds, item.input, item.cached, item.output, item.reasoning, item.total, item.modelCalls, item.reportedCost, new Date().toISOString());
+    upsert.run(item.id, item.platform, item.provider, item.agent, item.sourcePath, item.project, item.model, item.startedAt, item.endedAt, item.durationSeconds, item.input, item.cached, item.output, item.reasoning, item.total, item.modelCalls, Number(item.longContext), item.reportedCost, new Date().toISOString());
     imported++;
-    // nouveau modèle utilisé => ligne prix à saisir, jamais de doublon (INSERT OR IGNORE) + tarif famille si ligne à 0
     const key = `${item.platform}__${item.model}`;
-    if (item.model && !seen.has(key)) {
-      seen.add(key);
-      ensurePricing.run(item.platform, item.model);
-      const family = familyPricingFor(item.model);
-      if (family) {
-        const current = currentPricing.get(item.platform, item.model);
-        if (current && !Number(current.input_usd_per_million) && !Number(current.cached_input_usd_per_million) && !Number(current.output_usd_per_million) && !Number(current.reasoning_usd_per_million)) seedFamily.run(family.input, family.cached, family.output, family.reasoning, family.provider, item.platform, item.model);
-      }
-    }
+    if (!item.model || seen.has(key)) continue;
+    seen.add(key);
+    const standard = item.platform === 'codex' && (!item.provider || item.provider === 'openai')
+      ? codexPricing.get(item.model) : null;
+    const rates = standard || familyPricingFor(item.model);
+    ensurePricing.run(item.platform, item.model, rates?.input ?? 0, rates?.cached ?? 0,
+      rates?.output ?? 0, rates?.reasoning ?? 0, rates?.provider || item.provider);
   }
   return imported;
 }
@@ -293,13 +435,17 @@ function runIsolatedCollector(mode, source, args = []) {
   return JSON.parse(child.stdout);
 }
 
-function runIsolatedCollectorAsync(mode, source, timeoutMs = 120000, args = []) {
+function runIsolatedCollectorAsync(mode, source, timeoutMs = 120000, args = [], reused = []) {
   const worker = path.join(path.dirname(fileURLToPath(import.meta.url)), 'opencode-worker.mjs');
   return new Promise((resolve, reject) => {
     const child = spawn(process.execPath, [worker, mode, source, ...args], {
       env: { ...process.env, ELECTRON_RUN_AS_NODE: process.versions.electron ? '1' : process.env.ELECTRON_RUN_AS_NODE },
       windowsHide: true,
     });
+    if (mode === 'codex-files') {
+      child.stdin.on('error', reject);
+      child.stdin.end(JSON.stringify(reused));
+    }
     let stdout = '', stderr = '';
     child.stdout.setEncoding('utf8'); child.stderr.setEncoding('utf8');
     child.stdout.on('data', (chunk) => { stdout += chunk; });
@@ -317,10 +463,27 @@ function runIsolatedCollectorAsync(mode, source, timeoutMs = 120000, args = []) 
   });
 }
 
-function importIsolatedProjection(db, payload, platform) {
+// Avant 0.1.12, les relevés Codex avaient tous model_calls = 0. Leurs fichiers
+// peuvent avoir disparu depuis la dernière ouverture. Garder ces relevés jusqu'au retour du fichier.
+function clearCodexRows(db, files, full) {
+  if (full) {
+    db.exec("DELETE FROM app_settings WHERE key IN ('codex_projection_v2','codex_projection_v3'); DELETE FROM sessions WHERE platform='codex' AND model_calls>0");
+  }
+  const names = new Set(files.map((file) => path.basename(file, '.zst')));
+  const old = db.prepare("SELECT id,source_path FROM sessions WHERE platform='codex' AND model_calls=0").all();
+  const forget = db.prepare("DELETE FROM sessions WHERE id=? AND platform='codex'");
+  for (const row of old) {
+    const name = path.basename(row.source_path.split(/\.jsonl(?:\.zst)?(?::|$)/)[0]) + '.jsonl';
+    if (names.has(name)) forget.run(row.id);
+  }
+}
+
+function importIsolatedProjection(db, payload, platform, files = []) {
+  if (payload.result.status === 'not_connected' || payload.result.error) return payload.result;
   db.exec('BEGIN');
   try {
-    db.prepare('DELETE FROM sessions WHERE platform=?').run(platform);
+    if (platform === 'codex') clearCodexRows(db, files, true);
+    else db.prepare('DELETE FROM sessions WHERE platform=?').run(platform);
     const imported = importSessions(db, payload.sessions);
     const skillEventsImported = platform === 'opencode' ? importOpenCodeSkillEvents(db, payload.skillEvents) : 0;
     db.exec('COMMIT');
@@ -331,87 +494,60 @@ function importIsolatedProjection(db, payload, platform) {
   }
 }
 
-export function collectCodex(db, { root = defaultCodexRoot(), isolated = false } = {}) {
+export function collectCodex(db, { root = defaultCodexRoot() } = {}) {
   const files = filesUnder(root);
-  const signature = sourceSignature(files), cache = codexCaches.get(db) || { root, signature: null, files: new Map() };
-  if (cache.root === root && cache.signature === signature) return { ...cache.result, imported: 0, skipped: true };
-  cache.root = root;
-  if (isolated) {
-    try {
-      const result = importIsolatedProjection(db, runIsolatedCollector('codex', root), 'codex');
-      cache.signature = signature;
-      cache.result = result;
-      codexCaches.set(db, cache);
-      return result;
-    } catch (error) {
-      return { imported: 0, source: root, platform: 'codex', status: 'not_connected', error: error.message };
-    }
-  }
-  let filesRead = 0;
-  for (const file of files) {
-    const fileSignature = statSignature(file), previous = cache.files.get(file);
-    if (!previous || previous.signature !== fileSignature) {
-      const parsed = parseCodexSession(file);
-      cache.files.set(file, { signature: fileSignature, sessions: Array.isArray(parsed) ? parsed : [parsed] });
-      filesRead++;
-    }
-  }
-  for (const file of cache.files.keys()) if (!files.includes(file)) cache.files.delete(file);
-  const parsed = [...cache.files.values()].flatMap(({ sessions }) => sessions);
-  const sourceSessions = new Set(parsed.filter(Boolean).map((row) => row.id.split('~')[0].split(':')[0]));
-  const sessions = parsed.filter((r) => r && (r.total || r.input || r.output || r.reasoning || r.cached)); // fichiers fantômes (delta 0) hors table
-  db.exec('BEGIN');
+  if (!files.length) return { imported: 0, source: root, platform: 'codex', status: 'not_connected' };
+  const signature = sourceSignature(files), cache = codexCaches.get(db);
+  if (cache?.root === root && cache.signature === signature) return { ...cache.result, imported: 0, skipped: true };
   try {
-    // Reconstruction complète : les fichiers (deltas disjoints, ids scopés) sont la vérité terrain.
-    // Zéro fichier => on ne touche à rien (jamais de perte si ~/.codex absent).
-    if (files.length) db.prepare("DELETE FROM sessions WHERE platform='codex'").run();
-    const imported = importSessions(db, sessions);
-    db.exec('COMMIT');
-    const result = { imported, sourceSessions: sourceSessions.size, source: root, platform: 'codex', filesRead, filesReused: files.length - filesRead };
-    cache.signature = signature;
-    cache.result = result;
-    codexCaches.set(db, cache);
+    const result = importIsolatedProjection(db, runIsolatedCollector('codex', root), 'codex', files);
+    codexCaches.set(db, { root, signature, result });
     return result;
-  } catch (error) { try { db.exec('ROLLBACK'); } catch {} throw error; }
+  } catch (error) {
+    return { imported: 0, source: root, platform: 'codex', status: 'not_connected', error: error.message };
+  }
 }
 
 const escapeLike = (value) => String(value).replace(/[\\%_]/g, (char) => '\\' + char);
 
 export async function collectCodexAsync(db, { root = defaultCodexRoot() } = {}) {
-  const files = filesUnder(root);
-  const signature = sourceSignature(files), cache = codexAsyncCaches.get(db) || { root, signature: null, files: new Map() };
-  if (cache.root === root && cache.signature === signature) return { ...cache.result, imported: 0, skipped: true };
-  cache.root = root;
-  if (!files.length) return { imported: 0, source: root, platform: 'codex', sourceSessions: 0, filesRead: 0, filesReused: 0 };
-  const known = new Set(files);
-  const changed = files.filter((item) => cache.files.get(item) !== statSignature(item));
-  const removed = [...cache.files.keys()].filter((item) => !known.has(item));
-  const incremental = cache.signature != null && changed.length <= Math.ceil(files.length / 2);
   try {
-    let result;
-    if (incremental) {
-      const payload = await runIsolatedCollectorAsync('codex-files', root, 120000, changed);
-      db.exec('BEGIN');
-      try {
+    const files = filesUnder(root);
+    if (!files.length) return { imported: 0, source: root, platform: 'codex', status: 'not_connected', filesRead: 0, filesReused: 0 };
+    // Conserver les signatures prises AVANT la lecture. Un ajout pendant la collecte sera relu.
+    const signatures = new Map(files.map((file) => [file, statSignature(file)]));
+    const saved = db.prepare("SELECT value FROM app_settings WHERE key='codex_projection_v3'").get();
+    let previous = new Map();
+    try { if (saved) previous = new Map(JSON.parse(saved.value)); } catch { /* Cache invalide, reconstruction complète. */ }
+    const changed = files.filter((file) => previous.get(file)?.signature !== signatures.get(file));
+    const removed = [...previous.keys()].filter((file) => !signatures.has(file));
+    let incremental = previous.size > 0 && changed.length <= Math.ceil(files.length / 2)
+      && changed.join(' ').length < 24000;
+    const sourceCount = () => new Set(db.prepare("SELECT id FROM sessions WHERE platform='codex'").all()
+      .map((row) => row.id.split(/[~:]/, 1)[0])).size;
+    const reused = files.filter((file) => previous.get(file)?.signature === signatures.get(file))
+      .map((file) => [file, previous.get(file).boundary]);
+    if (!changed.length && !removed.length) return { source: root, platform: 'codex', filesRead: 0,
+      filesReused: files.length, imported: 0, skipped: true, sourceSessions: sourceCount() };
+    const payload = incremental
+      ? await runIsolatedCollectorAsync('codex-files', root, 600000, changed, reused)
+      : await runIsolatedCollectorAsync('codex', root, 600000);
+    const { result } = payload;
+    if (result.status === 'not_connected') return result;
+    if (!result.filesReused) incremental = false;
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      clearCodexRows(db, incremental ? changed : files, !incremental);
+      if (incremental) {
         const forget = db.prepare("DELETE FROM sessions WHERE platform='codex' AND (source_path = ? OR source_path LIKE ? ESCAPE '\\')");
-        for (const item of [...changed, ...removed]) forget.run(item, escapeLike(item) + ':%');
-        const imported = importSessions(db, payload.sessions);
-        db.exec('COMMIT');
-        const ids = db.prepare("SELECT id FROM sessions WHERE platform='codex'").all();
-        const sourceSessions = new Set(ids.map((row) => String(row.id).split('~')[0].split(':')[0])).size;
-        result = { imported, sourceSessions, source: root, platform: 'codex', filesRead: changed.length, filesReused: files.length - changed.length - removed.length };
-      } catch (error) { try { db.exec('ROLLBACK'); } catch {} throw error; }
-      for (const item of changed) cache.files.set(item, statSignature(item));
-      for (const item of removed) cache.files.delete(item);
-    } else {
-      result = importIsolatedProjection(db, await runIsolatedCollectorAsync('codex', root), 'codex');
-      cache.files.clear();
-      for (const item of files) cache.files.set(item, statSignature(item));
-    }
-    cache.signature = signature;
-    cache.result = result;
-    codexAsyncCaches.set(db, cache);
-    return result;
+        for (const file of [...changed, ...removed]) forget.run(file, escapeLike(file) + ':%');
+      }
+      const imported = importSessions(db, payload.sessions);
+      const projection = payload.boundaries.map(([file, boundary]) => [file, { signature: signatures.get(file), boundary }]);
+      db.prepare("INSERT OR REPLACE INTO app_settings (key,value) VALUES ('codex_projection_v3',?)").run(JSON.stringify(projection));
+      db.exec('COMMIT');
+      return { ...result, imported, sourceSessions: sourceCount() };
+    } catch (error) { db.exec('ROLLBACK'); throw error; }
   } catch (error) {
     return { imported: 0, source: root, platform: 'codex', status: 'not_connected', error: error.message };
   }
@@ -487,7 +623,7 @@ export function readOpenCodeSkills(file = defaultOpenCodeDatabase(), sinceMs = 0
 // Contrat : normalizeLimits(payload) pur et testable ; collectCodexLimits() fait IO + cache.
 export function normalizeLimits(payload) {
   const remaining = (window) => {
-    if (!window || !Number.isFinite(Number(window.used_percent))) return null;
+    if (window?.used_percent == null || !Number.isFinite(Number(window.used_percent))) return null;
     const used = Math.min(100, Math.max(0, Number(window.used_percent)));
     const at = Number(window.reset_at) * 1000;
     return { remaining: 100 - used, resetsAt: Number.isFinite(at) && at > 0 ? new Date(at).toISOString() : null };
@@ -513,11 +649,12 @@ export function normalizeLimits(payload) {
     const value = remaining(slot);
     if (!value) continue;
     const secs = secondsOf(slot);
-    if (near(secs, 604800)) { if (!secondary) secondary = value; else unclassified.push(value); }
-    else if (near(secs, 18000)) { if (!primary) primary = value; else unclassified.push(value); }
-    else unclassified.push(value);
+    if (near(secs, 604800)) secondary ??= { ...value, seconds: secs };
+    else if (near(secs, 18000)) primary ??= { ...value, seconds: secs };
+    else unclassified.push({ value, secondarySlot: slot === rate.secondary_window });
   }
-  for (const value of unclassified) {
+  for (const { value, secondarySlot } of unclassified) {
+    if (secondarySlot && !secondary) { secondary = value; continue; }
     if (!primary) primary = value;
     else if (!secondary) secondary = value;
   }
@@ -566,13 +703,58 @@ export async function collectCodexLimits({ authFile = defaultCodexAuth(), cacheM
   }
 }
 
-export function recordLimitsHistory(db, limits, now = Date.now()) {
+export function recordLimitsHistory(db, limits, now = Date.parse(limits?.fetchedAt) || Date.now()) {
   if (!limits || limits.status !== 'connected') return 0;
-  const last = db.prepare('SELECT taken_at FROM limits_history ORDER BY taken_at DESC LIMIT 1').get();
-  if (last && now - Date.parse(last.taken_at) < 15 * 60000) return 0;
-  db.prepare('INSERT INTO limits_history (taken_at, plan, primary_remaining, secondary_remaining) VALUES (?, ?, ?, ?)').run(new Date(now).toISOString(), limits.plan ?? null, limits.primary?.remaining ?? null, limits.secondary?.remaining ?? null);
-  db.prepare("DELETE FROM limits_history WHERE taken_at < datetime('now', '-30 days')").run();
+  const last = db.prepare('SELECT * FROM limits_history ORDER BY taken_at DESC LIMIT 1').get();
+  const primaryReset = limits.primary?.resetsAt ?? null, secondaryReset = limits.secondary?.resetsAt ?? null;
+  if (last && (now <= Date.parse(last.taken_at) || (now - Date.parse(last.taken_at) < 15 * 60000
+    && last.plan === (limits.plan ?? null) && last.primary_reset === primaryReset && last.secondary_reset === secondaryReset))) return 0;
+  db.prepare('INSERT INTO limits_history (taken_at, plan, primary_remaining, secondary_remaining, primary_reset, secondary_reset) VALUES (?, ?, ?, ?, ?, ?)')
+    .run(new Date(now).toISOString(), limits.plan ?? null, limits.primary?.remaining ?? null, limits.secondary?.remaining ?? null, primaryReset, secondaryReset);
+  db.prepare("DELETE FROM limits_history WHERE julianday(taken_at) < julianday(?) - 30").run(new Date(now).toISOString());
   return 1;
+}
+
+// Le quota est exprimé en points de pourcentage. Les tokens n'ont pas de taux de conversion fixe.
+export function forecastLimits(db, limits) {
+  if (limits.status !== 'connected') return limits;
+  const now = Date.parse(limits.fetchedAt);
+  const result = { ...limits };
+  for (const key of ['primary', 'secondary']) {
+    const window = limits[key];
+    if (!window?.seconds || !Number.isFinite(window.remaining)) continue;
+    const reset = Date.parse(window.resetsAt), start = reset - window.seconds * 1000;
+    if (!(now >= start && now < reset)) continue;
+    const weekly = key === 'secondary', hour = 3600000;
+    const lookback = (weekly ? 24 : 1) * hour;
+    const minSample = (weekly ? 6 : 0.5) * hour;
+    const history = db.prepare(`SELECT taken_at, ${key}_remaining AS remaining FROM limits_history
+      WHERE plan IS ? AND ${key}_reset = ? AND ${key}_remaining IS NOT NULL
+      AND taken_at >= ? AND taken_at < ? ORDER BY taken_at DESC`)
+      .all(limits.plan ?? null, window.resetsAt, new Date(Math.max(start, now - lookback)).toISOString(), limits.fetchedAt);
+    let since = now, previous = window.remaining, increased = false;
+    for (const point of history) {
+      if (point.remaining < previous) { increased = true; break; }
+      since = Date.parse(point.taken_at);
+      previous = point.remaining;
+    }
+    // Au premier lancement, le début de la fenêtre confirmée fournit la référence de 100 %.
+    const recent = now - since >= minSample;
+    if (!recent) {
+      if (increased || now - start < (weekly ? 2 : 0.25) * hour) continue;
+      since = start;
+      previous = 100;
+    }
+    const hourly = (previous - window.remaining) * hour / (now - since);
+    const exhaustion = hourly > 0 ? now + window.remaining / hourly * hour : Infinity;
+    result[key] = { ...window, forecast: {
+      recent, hours: (now - since) / hour, hourly,
+      exhaustsAt: exhaustion < reset ? new Date(exhaustion).toISOString() : null,
+      atReset: Math.max(0, window.remaining - hourly * (reset - now) / hour),
+      sustainableHourly: window.remaining * hour / (reset - now),
+    } };
+  }
+  return result;
 }
 
 function openCodeSkillSince(db) {
@@ -614,6 +796,7 @@ export function collectOpenCode(db, { file = defaultOpenCodeDatabase(), isolated
   if (isolated) {
     try {
       const result = collectOpenCodeIsolated(db, file);
+      if (result.status !== 'connected') return result;
       openCodeCaches.set(db, { file, signature, result, collectedAt: Date.now() });
       return result;
     } catch (error) {
@@ -745,6 +928,7 @@ export async function collectOpenCodeAsync(db, { file = defaultOpenCodeDatabase(
   if (cached?.file === file && cached.signature === signature) return { ...cached.result, imported: 0, skipped: true };
   try {
     const result = await collectOpenCodeIsolatedAsync(db, file);
+    if (result.status !== 'connected') return result;
     openCodeCaches.set(db, { file, signature, result, collectedAt: Date.now() });
     return result;
   } catch (error) {

@@ -1,10 +1,16 @@
 # Token Dashboard
 
-Token Dashboard est un tableau de bord local principalement conçu pour OpenCode. Il peut aussi lire la consommation Codex, mais plusieurs fonctions avancées, notamment les vues par agent et le suivi des skills, ne sont disponibles qu'avec OpenCode. Les sessions restent sur ta machine : elles sont lues localement, stockées dans SQLite, puis affichées dans une interface servie par Node sur `http://127.0.0.1`.
+Token Dashboard suit localement la consommation de Codex et d’OpenCode. Il s’ouvre sur les sept derniers jours de Codex. Le filtre de plateforme permet aussi de consulter OpenCode ou les deux sources ensemble. Le serveur Node.js écoute sur `127.0.0.1` et stocke les agrégats dans SQLite.
 
-## Démarrage rapide
+## Installer sous Windows 64 bits
 
-Prérequis : Node.js 22.5 ou plus récent (`node --version`) et Git.
+[Télécharger Token Dashboard pour Windows](https://github.com/Noe-Briffa/token-dashboard/releases/latest/download/Token-Dashboard-Windows-x64.exe) · [Notes de version et somme SHA-256](https://github.com/Noe-Briffa/token-dashboard/releases/latest)
+
+Lance l’installateur Tauri. Node.js est inclus. L’installateur n’est pas signé. Lors du premier démarrage, laisse la collecte des archives se terminer avant de comparer les périodes.
+
+## Démarrer depuis le code source
+
+Prérequis : Node.js 22 LTS (22.13 minimum) ou 24 LTS et versions ultérieures (`node --version`) et Git.
 
 ```powershell
 git clone https://github.com/Noe-Briffa/token-dashboard.git
@@ -28,13 +34,13 @@ $env:PORT=4318; npm start
 
 ## Application Windows
 
-La version Tauri ouvre le dashboard dans WebView2 et ajoute une icône dans la zone de notification.
+Pour développer ou compiler l’application, installe les dépendances avec `npm ci`. La version Tauri ouvre le dashboard dans WebView2 et ajoute une icône dans la zone de notification.
 
 ```powershell
 npm run tauri:dev
 ```
 
-Fermer la fenêtre masque l'application dans le tray. Le menu contextuel permet de rouvrir le dashboard ou de quitter complètement l'application.
+Fermer la fenêtre arrête le serveur et conserve l’icône dans la zone de notification. Le menu contextuel permet de rouvrir le dashboard ou de quitter complètement l'application.
 
 Pour générer l'installateur :
 
@@ -51,7 +57,7 @@ Le serveur classique utilise le serveur HTTP et SQLite intégrés à Node. Tauri
 La version Tauri ne se met pas encore à jour automatiquement.
 
 1. Ferme l'application.
-2. Télécharge le dernier installateur `.exe` depuis les GitHub Releases du projet.
+2. Télécharge le dernier installateur `.exe` depuis [GitHub Releases](https://github.com/Noe-Briffa/token-dashboard/releases/latest).
 3. Lance l'installateur dans le même dossier.
 4. Rouvre l'application.
 
@@ -59,42 +65,65 @@ L'installateur remplace les fichiers de l'application. Les sessions, les tarifs 
 
 ### Publier une version
 
-La construction de l'application demande Rust et Cargo. Ces outils ne sont pas nécessaires pour utiliser un installateur déjà créé.
+Sur `main` à jour, enregistre les changements dans Git. Pour rédiger des notes personnalisées, ajoute `docs/releases/vX.Y.Z.md` à ce commit. Si ce fichier est absent, GitHub génère les notes.
 
-1. Mets à jour la version dans `src-tauri/tauri.conf.json` et `src-tauri/Cargo.toml`.
-2. Lance `cargo check` depuis `src-tauri/`.
-3. Génère l'installateur avec `npm run tauri:build`.
-4. Publie le fichier `.exe` de `src-tauri/target/release/bundle/` dans une GitHub Release.
+Depuis un répertoire de travail propre, lance ces commandes PowerShell pour une nouvelle version corrective.
 
-## Fonctionnalités
+```powershell
+npm version patch
+if ($LASTEXITCODE -ne 0) { throw "Échec de la préparation de la version" }
+$tag = "v" + (Get-Content package.json -Raw | ConvertFrom-Json).version
+git push --atomic origin main "refs/tags/$tag"
+```
 
-Le dashboard affiche les tokens par jour, semaine ou mois, ainsi que leur répartition par modèle, plateforme et projet. Il donne accès aux sessions détaillées et aux coûts estimés à partir des tarifs saisis dans « Prix des modèles ».
+`npm version patch` synchronise les cinq fichiers de version et crée le commit et le tag. Utilise `minor` ou `major` pour changer de série. Le tag stable `vX.Y.Z` déclenche le [workflow de publication](https://github.com/Noe-Briffa/token-dashboard/actions/workflows/release.yml). Il vérifie les versions, exécute les tests et compile Tauri sous Windows. Une fois la compilation réussie, il publie l’installateur et sa somme SHA-256. Un simple push de branche ne publie rien.
 
-Les périodes de 14, 30, 90, 180 et 365 jours sont disponibles, avec une période personnalisée. Le thème suit le système par défaut, avec un choix clair ou sombre dans l'en-tête.
+## Lire le dashboard
 
-Un bandeau affiche les limites Codex en temps réel pour la fenêtre de 5 heures et la fenêtre hebdomadaire. Il indique le pourcentage restant et l'heure de réinitialisation. Les données sont rafraîchies toutes les 15 secondes et lorsque tu reviens sur l'onglet.
+- La période principale couvre aujourd’hui, 7, 14, 30, 90, 180 ou 365 jours, ou un intervalle personnalisé. Les jours sont calculés dans le fuseau `Europe/Paris`.
+- « Conversations et sous-agents » donne accès à toutes les conversations de la période. Recherche un titre, un projet, un identifiant ou un surnom. Déplie la ligne pour comparer les appels, les modèles, les tokens, leur part et le coût API estimé de chaque agent. Le total inclut déjà les sous-agents. La recherche locale conserve le total de la conversation, alors que les filtres généraux recalculent les totaux.
+- Les légendes permettent de filtrer par modèle, projet ou agent. La valeur initiale du seuil est zéro. Les éléments sous le seuil restent inclus dans « Autres ».
+- La carte d’activité et le tableau des agents ont chacun une navigation par semaine. Le temps actif est une estimation fondée sur les intervalles entre relevés. Seuls les appels explicites aux skills OpenCode sont disponibles.
+- Les limites Codex affichent les fenêtres disponibles. Les quotas sont conservés en cache pendant cinq minutes après un succès. Le bouton « Actualiser » force une nouvelle demande. L’historique conserve trente jours.
+- La projection utilise la baisse du quota sur la fenêtre en cours. Elle compare le rythme mesuré au rythme permettant de tenir jusqu’au renouvellement. Selon le résultat, elle indique une heure d’épuisement probable ou le pourcentage qui resterait au renouvellement. Les prévisions dépendent de la poursuite du même rythme.
+- Quand le panneau des conversations est ouvert, le serveur lit les titres et les surnoms disponibles dans la base locale Codex en lecture seule. Les libellés restent hors de la base du dashboard. En leur absence, l’identifiant permet de retrouver la conversation.
 
-L'historique des limites est lu dans SQLite pendant la récupération des limites temps réel. Le dashboard peut donc afficher les points déjà enregistrés avant la fin de la requête réseau.
+## Calcul des coûts
 
-Les appels explicites aux skills OpenCode sont regroupés par jour et par agent. Ces vues, comme les matrices d'activité par agent, nécessitent OpenCode. Les limites d'affichage des skills, modèles et projets sont réglables séparément dans l'interface.
+Le montant affiché est une estimation au tarif API, indépendante de la facture d’abonnement. Pour Codex, les entrées incluent le cache et les sorties incluent le raisonnement. Chaque token ne contribue qu’une fois au total.
 
-`npm run collect` importe les données sans lancer le dashboard.
+Le collecteur initialise les nouvelles lignes Codex suivantes au tarif Standard OpenAI vérifié le 26 décembre 2026. Les valeurs sont en USD par million de tokens. Les tarifs déjà enregistrés restent prioritaires.
 
-## Données et confidentialité
+| Modèle | Entrée hors cache | Cache lu | Sortie |
+| --- | ---: | ---: | ---: |
+| [GPT-6.3 Astra](https://developers.openai.com/api/docs/models/gpt-6.3-astra) | 8 | 0,40 | 40 |
+| [GPT-6.2 Sol](https://developers.openai.com/api/docs/models/gpt-6.2-sol) | 2 | 0,10 | 10 |
 
-Codex est lu depuis `~/.codex/sessions`. OpenCode est lu depuis `~/.local/share/opencode/opencode.db` lorsque le fichier existe. Si la base OpenCode est absente, sa source est signalée comme non connectée et le reste du dashboard continue de fonctionner.
+Pour ces deux modèles, une requête qui dépasse 272 000 tokens d’entrée multiplie par deux les prix d’entrée et de lecture du cache, et par 1,5 le prix de sortie. Le calcul se fait avant le regroupement horaire. Les écritures de cache, les modes accélérés et les autres variantes de facturation ne sont pas déduits des journaux. Une estimation partielle signale les tokens sans tarif. La section « Prix des modèles » permet de compléter ou modifier les prix.
 
-Les limites Codex viennent de ta session ChatGPT locale (`~/.codex/auth.json`) via le backend OpenAI. Le token n'est pas écrit dans les logs. Si la session a expiré, le bandeau l'indique et tu peux relancer Codex pour la renouveler.
+## Sources et conservation
 
-La base locale se trouve dans `data/usage.sqlite` et reste ignorée par Git. Les tarifs saisis dans le dashboard y sont conservés. Pour repartir de zéro, arrête l'application puis supprime ce fichier. Il sera recréé au prochain lancement.
+Codex lit les journaux `.jsonl` et les archives Zstandard `.jsonl.zst` dans les dossiers `sessions` et `archived_sessions` sous `CODEX_HOME` ou, par défaut, `~/.codex`. Pour les archives, utiliser Node.js 24 ou une version qui expose `zlib.createZstdDecompress`. L’application Windows embarque le moteur compatible. La première lecture peut durer environ une minute sur un gros historique. L’application demande une actualisation chaque minute lorsque l’onglet est visible. Après la première collecte, elle réutilise les fichiers inchangés, y compris au redémarrage. La commande `npm run collect` reconstruit uniquement les données Codex sans lancer l’interface.
+
+La carte « Tokens totaux » inclut chaque lecture du contexte mis en cache. Le volume hors cache correspond aux entrées non mises en cache et aux sorties. Les deux valeurs sont des mesures de volume et ne permettent pas de déduire le quota d’abonnement.
+
+Les versions antérieures à 0.1.12 ne comptaient pas les appels Codex. Si un fichier a disparu avant la mise à jour, les anciens agrégats disponibles sont conservés et signalés dans le récapitulatif. Leur nombre d’appels et les éventuelles majorations de contexte restent inconnus. Le retour du fichier remplace ses anciennes lignes.
+
+OpenCode utilise `~/.local/share/opencode/opencode.db`. Sa lecture démarre à la sélection d’OpenCode ou de toutes les plateformes. Une erreur de lecture préserve les derniers résultats.
+
+Sous Windows, la base partagée par les versions web et Tauri est `%APPDATA%\ai-usage-monitor\data\usage.sqlite`. Ailleurs, le serveur web utilise `data/usage.sqlite`. La variable `AI_USAGE_DATA_DIR` permet d’isoler une base de test. Avant toute réinitialisation, ferme l’application et sauvegarde le dossier de données. Les tarifs, les quotas et les relevés sans fichier source ne sont pas récupérables par simple réimport.
+
+## Connexions externes
+
+Les journaux de conversation restent locaux. Pour les quotas, le serveur utilise les identifiants de `auth.json` auprès de ChatGPT. Le solde ADtention est demandé si OpenCode est affiché et qu’un identifiant local existe. La version lancée depuis Git consulte GitHub pour les mises à jour. Leur installation exige une action explicite.
 
 ## Dépannage
 
-Si Node est trop ancien, mets-le à jour vers la version 22.5 ou plus récente. Le pilote SQLite intégré ne démarre pas avec une version antérieure.
+Si Node est trop ancien, mets-le à jour vers une version LTS récente, par exemple Node.js 24. Les fonctions SQL personnalisées demandent Node.js 22.13 ou une version compatible.
 
 Si le navigateur ne s'ouvre pas, recopie dans ton navigateur l'adresse `http://127.0.0.1:...` affichée dans la console.
 
-Si aucune session n'apparaît, vérifie que `~/.codex/sessions` existe sur la machine. Les imports sont idempotents et peuvent être relancés sans créer de doublons.
+Si aucune session n'apparaît, vérifie le dossier `sessions` sous `CODEX_HOME` ou `~/.codex`. Les imports sont idempotents et peuvent être relancés sans créer de doublons.
 
 ## Tests
 

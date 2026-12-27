@@ -15,7 +15,7 @@ const shortProject = (label) => {
 };
 const $ = (selector) => document.querySelector(selector);
 const escape = (value) => String(value ?? '').replace(/[&<>'"]/g, (char) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', "'": '&#39;', '"': '&quot;' })[char]);
-const duration = (seconds) => seconds ? `${Math.floor(seconds / 3600)}h ${Math.floor(seconds % 3600 / 60)}m` : '—';
+const duration = (seconds) => seconds ? `${Math.floor(seconds / 3600)}h ${Math.floor(seconds % 3600 / 60)}m` : '-';
 const metric = (label, value, note = '', title = '') => `<article class="metric"${title ? ` data-tip="${escape(title)}"` : ''}><label>${label}</label><strong>${value}</strong>${note ? `<small class="muted">${note}</small>` : ''}</article>`;
 const readOpenPreference = (key, fallback = false) => {
   try {
@@ -78,6 +78,8 @@ const modelPalette = [18, 48, 78, 108, 138, 168, 198, 228, 258, 288, 318, 348].m
 const canonicalModel = (model) => String(model || 'Modèle inconnu').trim().toLowerCase().replace(/\s+/g, ' ');
 const knownModelColors = new Map([
   ['codex-auto-review', modelPalette[0]],
+  ['gpt-6.3-astra', '#238F79'],
+  ['gpt-6.2-sol', '#8872CD'],
   ['gpt-5.3-codex', modelPalette[1]],
   ['gpt-5.4', modelPalette[2]],
   ['gpt-5.4-mini', modelPalette[3]],
@@ -110,6 +112,7 @@ function makeColors(data) {
   projectColors = new Map(projects.map((key, index) => [key, hue(index, projects.length, 280)]));
 }
 function colorFor(row, kind = 'model') {
+  if (kind === 'agent') return row.label === 'Codex Desktop' ? 'var(--accent)' : row.label === 'Codex · sous-agent' ? 'var(--violet)' : modelColor(row.label);
   if (kind === 'platform') return platformColors.get(row.label || row.platform) || '#70e1c8';
   if (kind === 'project') return projectColors.get(row.label) || '#70e1c8';
   return modelColors.get(canonicalModel(row.model || row.label)) || '#70e1c8';
@@ -125,8 +128,9 @@ function mergeByModel(rows) {
   const merged = new Map();
   for (const row of rows) {
     const label = row.label || row.model || 'Modèle inconnu';
-    const current = merged.get(label) || { ...row, label, total: 0, api_cost: 0, paid_cost: 0 };
+    const current = merged.get(label) || { ...row, label, total: 0, missing: 0, api_cost: 0, paid_cost: 0 };
     current.total += Number(row.total) || 0;
+    current.missing += Number(row.missing) || 0;
     current.api_cost += Number(row.api_cost) || 0;
     current.paid_cost += Number(row.paid_cost) || 0;
     merged.set(label, current);
@@ -135,11 +139,15 @@ function mergeByModel(rows) {
 }
 function setPeriod() {
   const custom = $('#period').value === 'custom';
-  $('#from').disabled = !custom; $('#to').disabled = !custom;
+  for (const input of [$('#from'), $('#to')]) {
+    input.disabled = !custom;
+    input.parentElement.hidden = !custom;
+  }
   if (!custom) { $('#from').value = ''; $('#to').value = ''; }
 }
 function filterQuery() {
   const query = new URLSearchParams();
+  if ($('#sessions-panel').open) query.set('conversations', '1');
   for (const key of ['platform', 'agent', 'model', 'project', 'from', 'to']) if ($(`#${key}`).value) query.set(key, $(`#${key}`).value);
   if ($('#period').value !== 'custom') query.set('period', $('#period').value);
   const activityRange = selectedActivityRange();
@@ -151,7 +159,7 @@ function filterQuery() {
 const dateOnly = (date) => date.toISOString().slice(0, 10);
 const addDays = (value, days) => { const date = new Date(`${value}T00:00:00Z`); date.setUTCDate(date.getUTCDate() + days); return dateOnly(date); };
 const mondayOf = (date) => { const value = new Date(Date.UTC(date.getFullYear(), date.getMonth(), date.getDate())); value.setUTCDate(value.getUTCDate() - (value.getUTCDay() + 6) % 7); return dateOnly(value); };
-const currentActivityWeek = () => { const now = new Date(); const start = mondayOf(now); return { start, end: addDays(start, 6) }; };
+const currentActivityWeek = () => { const today = new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/Paris' }).format(new Date()); const start = mondayOf(new Date(today + 'T12:00:00')); return { start, end: addDays(start, 6) }; };
 const activityPreferenceKey = 'usage-monitor-activity-week';
 const skillsLimitPreferenceKey = 'usage-monitor-skills-limit';
 const modelLimitPreferenceKey = 'usage-monitor-models-limit';
@@ -188,39 +196,48 @@ function renderAgentsControls(range) {
 function renderDonut(id, totalId, rows, target) {
   const minimum = tokenThreshold();
   const overallTotal = rows.reduce((sum, row) => sum + value(row), 0);
-  const usable = rows.filter((row) => (Number(row.total) || 0) >= minimum && value(row) > 0).sort((a, b) => (Number(b.total) || 0) - (Number(a.total) || 0)); // ordre tokens stable : couleurs et positions fixes entre Tokens et Coût
+  const positive = rows.filter((row) => value(row) > 0).sort((a, b) => value(b) - value(a));
+  const usable = positive.filter((row) => (Number(row.total) || 0) >= minimum);
   const limit = target === 'model' ? modelLimit : target === 'project' ? projectLimit : null;
   const visible = limit ? usable.slice(0, limit) : usable;
-  const other = limit && usable.length > limit ? usable.slice(limit).reduce((sum, row) => ({ total: sum.total + (Number(row.total) || 0), api_cost: sum.api_cost + (Number(row.api_cost) || 0), paid_cost: sum.paid_cost + (Number(row.paid_cost) || 0) }), { total: 0, api_cost: 0, paid_cost: 0 }) : null;
-  const chartRows = other ? [...visible, { label: 'Autres', ...other }] : visible;
-  const total = chartRows.reduce((sum, row) => sum + value(row), 0);
+  const remainder = positive.filter((row) => !visible.includes(row));
+  const chartRows = [...visible];
+  if (remainder.length) chartRows.push({ label: 'Autres', other: true,
+    [$('#metric').value === 'cost' ? $('#cost-mode').value : 'total']: remainder.reduce((sum, row) => sum + value(row), 0) });
+  const total = overallTotal;
   const totalEl = $(`#${totalId}`);
   if (totalEl) totalEl.textContent = formatted(overallTotal);
   const limitSummary = $(`#${target}-limit-summary`);
   if (limitSummary) limitSummary.textContent = `${number.format(Math.min(limit || usable.length, usable.length))}/${number.format(usable.length)}`;
-  if (!total) { $(`#${id}`).innerHTML = '<span class="muted">Aucune donnée chiffrable.</span>'; return; }
+  if (!total) {
+    const empty = rows.some((row) => row.total > 0) ? 'Aucun coût chiffré sur la période.' : 'Aucune activité sur la période.';
+    $(`#${id}`).innerHTML = `<span class="muted">${empty}</span>`;
+    return;
+  }
   let offset = 0;
   const arcs = chartRows.map((row) => {
-    const dash = value(row) / total * 263.89, color = row.label === 'Autres' ? 'var(--line-strong)' : colorFor(row, target);
+    const dash = value(row) / total * 263.89, color = row.other ? 'var(--line-strong)' : colorFor(row, target);
     offset += dash;
     return `<circle cx="50" cy="50" r="42" fill="none" stroke="${color}" stroke-width="14" stroke-dasharray="${dash} ${263.89 - dash}" stroke-dashoffset="${-(offset - dash)}" transform="rotate(-90 50 50)"/>`;
   }).join('');
   const current = $(`#${target}`)?.value || '';
   const legend = chartRows.map((row) => {
-    if (row.label === 'Autres') return `<span class="legend-other"><i class="dot" style="background:var(--line-strong)"></i><label>Autres</label><small>${formatted(value(row))}</small></span>`;
+    if (row.other) return `<span class="legend-other"><i class="dot" style="background:var(--line-strong)"></i><label>Autres</label><small>${formatted(value(row))}</small></span>`;
     const active = current && current === row.label;
     const title = active ? 'Cliquer pour afficher tous' : `Filtrer par ${row.label}`;
       return `<button data-filter="${target}" data-value="${escape(row.label)}" class="${active ? 'active' : ''}" data-tip="${escape(title)}"><i class="dot" style="background:${colorFor(row, target)}"></i><label>${escape(row.label)}</label><small>${formatted(value(row))}</small></button>`;
   }).join('');
-  const clearHint = current && usable.length === 1 && usable[0].label === current ? `<button class="legend-clear" data-clear="${target}" data-tip="Revenir à tous les ${target === 'model' ? 'modèles' : target === 'project' ? 'projets' : 'plateformes'}">↺ Tous</button>` : '';
+  const clearHint = current && usable.length === 1 && usable[0].label === current ? `<button class="legend-clear" data-clear="${target}" data-tip="Revenir à tous les ${target === 'model' ? 'modèles' : target === 'project' ? 'projets' : target === 'agent' ? 'agents' : 'plateformes'}">↺ Tous</button>` : '';
   $(`#${id}`).innerHTML = `<svg class="donut" viewBox="0 0 100 100"><circle cx="50" cy="50" r="42" fill="none" stroke="var(--line)" stroke-width="14"/>${arcs}<text x="50" y="48">${$('#metric').value === 'cost' ? 'COÛT' : 'TOKENS'}</text><text x="50" y="60">${escape(formatted(overallTotal))}</text></svg><div class="legend">${legend}${clearHint}</div>`;
   $(`#${id}`).querySelectorAll('button[data-filter]').forEach((button) => button.onclick = () => {
     const isActive = button.classList.contains('active');
-    $(`#${button.dataset.filter}`).value = isActive ? '' : button.dataset.value;
-    load();
+    const input = $(`#${button.dataset.filter}`);
+    input.value = isActive ? '' : button.dataset.value;
+    if (target === 'platform') input.dispatchEvent(new Event('input'));
+    else load();
   });
   const clearBtn = $(`#${id}`).querySelector('[data-clear]');
-  if (clearBtn) clearBtn.onclick = () => { $(`#${clearBtn.dataset.clear}`).value = ''; load(); };
+  if (clearBtn) clearBtn.onclick = () => { if (target === 'platform') $('#agent').value = ''; $(`#${clearBtn.dataset.clear}`).value = ''; load(); };
 }
 function chartBucket(day, granularity) {
   if (granularity === 'month') return day.slice(0, 7);
@@ -258,8 +275,8 @@ function renderChart(days, range, pricing = []) {
   const ticks = [max, max * .75, max * .5, max * .25, 0];
   const granularityLabel = { day: 'jour', week: 'semaine', month: 'mois' }[granularity];
   $('#daily-title').textContent = `${$('#metric').value === 'cost' ? modeLabel() : 'Tokens'} par ${granularityLabel}`;
-  $('#chart-annotation').textContent = isTokens ? 'Coût API au-dessus' : 'Tokens au-dessus';
-  $('#daily-range').textContent = `${range.start} — ${range.end}`;
+  $('#chart-annotation').textContent = days.some((day) => day.series.some((row) => row.missing)) ? '* Tarifs incomplets' : isTokens ? 'Coût API au-dessus' : 'Tokens au-dessus';
+  $('#daily-range').textContent = `${range.start} au ${range.end}`;
   const dense = days.length > 14;
   const labelStep = days.length > 60 ? 7 : days.length > 30 ? 4 : days.length > 14 ? 2 : 1;
   barTips = [];
@@ -267,16 +284,18 @@ function renderChart(days, range, pricing = []) {
     const rows = day.series.filter((row) => value(row) > 0);
      const apiRows = day.series.filter((row) => row.api_cost != null), apiTotal = apiRows.reduce((sum, row) => sum + Number(row.api_cost), 0);
      const tokenTotal = day.series.reduce((sum, row) => sum + Number(row.total || 0), 0);
+     const missing = day.series.some((row) => row.missing > 0);
+     const apiValue = missing && !apiTotal ? 'N/D' : shortMoney(apiTotal) + (missing ? '*' : '');
      const tipName = (row) => String(row.model || row.label || '');
       const tipOrdered = [...rows].sort((a, b) => priceOf(b) - priceOf(a) || cachedOf(b) - cachedOf(a) || outputOf(b) - outputOf(a) || tipName(a).localeCompare(tipName(b)));
      const tipText = tipOrdered.map((row) => `${row.model}: ${formatted(value(row))}`).join('\n') || 'Aucune activité';
      const tipRows = tipOrdered.map((row) => `<span class="tip-row"><i class="dot" style="background:${colorFor(row)}"></i><label>${escape(row.model || row.label)}</label><small>${escape(formatted(value(row)))}</small></span>`).join('') || '<span class="muted">Aucune activité</span>';
-     const tipFoot = `${isTokens && tokenTotal ? `<span class="tip-foot">Total : ${escape(compact.format(tokenTotal))}</span>` : ''}${isTokens && apiRows.length ? `<span class="tip-foot">Estimation API : ${escape(money.format(apiTotal))}</span>` : ''}`;
+     const tipFoot = `${isTokens && tokenTotal ? `<span class="tip-foot">Total : ${escape(compact.format(tokenTotal))}</span>` : ''}${isTokens && apiRows.length ? `<span class="tip-foot">Estimation API : ${escape(apiValue)}${missing ? ' (tarifs incomplets)' : ''}</span>` : ''}`;
      barTips.push(`<b class="tip-day">${escape(day.day)}</b>${tipRows}${tipFoot}`);
      const height = totals[index] / max * 100, showLabel = index % labelStep === 0 || index === days.length - 1;
      const showValueLabel = days.length <= 31 || index % 2 === 0 || index === days.length - 1;
      const label = granularity === 'month' ? day.day : day.day.slice(5);
-      const apiLabel = isTokens && apiRows.length && showValueLabel && (!dense || totals[index] > max * 0.03) ? shortMoney(apiTotal) : '';
+      const apiLabel = isTokens && apiRows.length && showValueLabel && (!dense || totals[index] > max * 0.03) ? apiValue : '';
      const tokenLabel = !isTokens && tokenTotal && showValueLabel ? compact.format(tokenTotal) : '';
       const topLabel = apiLabel || tokenLabel;
       return `<div class="bar${rows.length ? '' : ' empty'}" style="--bar-height:${height}%" aria-label="${escape(`${day.day}\n${tipText}`)}" data-bar="${index}">${topLabel ? `<b class="bar-api">${topLabel}</b>` : ''}${rows.map((row) => `<i class="bar-segment" style="height:${value(row) / max * 100}%;background:${colorFor(row)}"></i>`).join('')}<span${showLabel ? '' : ' class="muted hidden"'}>${showLabel ? label : ''}</span></div>`;
@@ -286,7 +305,7 @@ function renderChart(days, range, pricing = []) {
 function renderAgentDaily(days = [], range = null) {
   const el = $('#agent-daily');
   if (!el) return;
-  if ($('#agents-range') && range) $('#agents-range').textContent = `${range.start} — ${range.end}`;
+  if ($('#agents-range') && range) $('#agents-range').textContent = `${range.start} au ${range.end}`;
   const totals = new Map(), cells = new Map();
   for (const day of days) for (const row of day.agents || []) {
     const current = totals.get(row.agent) || { calls: 0, workedSeconds: 0, system: Boolean(row.system) };
@@ -300,14 +319,14 @@ function renderAgentDaily(days = [], range = null) {
   const totalInvocations = [...totals.values()].reduce((sum, value) => sum + value.calls, 0);
   const allAgents = [...totals.keys()].sort((a, b) => totals.get(b).workedSeconds - totals.get(a).workedSeconds || totals.get(b).calls - totals.get(a).calls || a.localeCompare(b));
   if ($('#agents-summary')) $('#agents-summary').textContent = `Temps actif estimé : ${duration(totalWorkedSeconds)} · ${number.format(totalInvocations)} appel${totalInvocations === 1 ? '' : 's'} · ${number.format(allAgents.length)} agent${allAgents.length === 1 ? '' : 's'}`;
-  if (!allAgents.length) { el.innerHTML = '<p class="muted agent-empty">Aucune activité OpenCode sur la période.</p>'; return; }
+  if (!allAgents.length) { el.innerHTML = '<p class="muted agent-empty">Aucune activité sur la période.</p>'; return; }
   const dayLabel = (day) => new Date(`${day}T00:00:00Z`).toLocaleDateString('fr-FR', { day: 'numeric', month: 'short', timeZone: 'UTC' }).replace('.', '');
-  const agentLabel = (agent) => agent.startsWith('@') ? agent : `@${agent}`;
+  const agentLabel = (agent) => agent.startsWith('Codex') || agent.startsWith('@') ? agent : `@${agent}`;
   const header = days.map((day) => `<th scope="col">${escape(dayLabel(day.day))}</th>`).join('');
   const table = (agents, hideHeader = false) => {
     const rows = agents.map((agent) => {
       const total = totals.get(agent);
-      const cell = (row) => row ? `<span class="agent-duration">${duration(Number(row.workedSeconds || 0))}</span><small class="agent-sessions">${number.format(Number(row.calls || 0))} appel${row.calls === 1 ? '' : 's'}</small>` : '<span class="agent-zero">—</span>';
+      const cell = (row) => row ? `<span class="agent-duration">${duration(Number(row.workedSeconds || 0))}</span><small class="agent-sessions">${number.format(Number(row.calls || 0))} appel${row.calls === 1 ? '' : 's'}</small>` : '<span class="agent-zero">-</span>';
       return `<tr><th scope="row">${escape(agentLabel(agent))}</th>${days.map((day) => `<td>${cell(cells.get(`${day.day}\u0000${agent}`))}</td>`).join('')}<td class="agent-total">${cell(total)}</td></tr>`;
     }).join('');
     return `<div class="agent-table-wrap"><table class="agent-table${hideHeader ? ' agent-system-table' : ''}"><colgroup><col class="agent-name-column">${days.map(() => '<col>').join('')}<col></colgroup><thead${hideHeader ? ' class="agent-table-head-hidden"' : ''}><tr><th scope="col">Agent</th>${header}<th scope="col">Total</th></tr></thead><tbody>${rows}</tbody></table></div>`;
@@ -334,7 +353,7 @@ function renderSkillDaily(days = [], range = null, source = { status: 'loading' 
   const el = $('#skill-daily');
   if (!el) return;
   if (typeof source === 'string') source = { status: source };
-  if ($('#skills-range') && range) $('#skills-range').textContent = `${range.start} — ${range.end}`;
+  if ($('#skills-range') && range) $('#skills-range').textContent = `${range.start} au ${range.end}`;
   const cacheLabel = source.cacheAvailable ? `Cache local · ${number.format(source.eventCount || 0)} événements` : 'Aucun cache local';
   const freshness = relative(source.lastImportedAt);
   if ($('#skills-source-meta')) {
@@ -368,7 +387,7 @@ function renderSkillDaily(days = [], range = null, source = { status: 'loading' 
   if (!skills.length) { el.innerHTML = '<p class="muted agent-empty">Aucun appel explicite au tool skill sur cette période.</p>'; return; }
   const dayLabel = (day) => new Date(`${day}T00:00:00Z`).toLocaleDateString('fr-FR', { day: 'numeric', month: 'short', timeZone: 'UTC' }).replace('.', '');
   const header = days.map((day) => `<th scope="col">${escape(dayLabel(day.day))}</th>`).join('');
-  const rows = visibleSkills.map((skill) => { const agents = [...(byAgent.get(skill)?.entries() || [])].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])); const breakdown = agents.map(([agent, count]) => `<span class="skill-agent"><b>${escape(agent)}</b> ${number.format(count)}</span>`).join(''); return `<tr><th scope="row"><span class="skill-name">${escape(skill)}</span><span class="skill-agents">${breakdown}</span></th>${days.map((day) => { const count = counts.get(`${day.day}\u0000${skill}`) || 0; return `<td>${count ? number.format(count) : '<span class="agent-zero">—</span>'}</td>`; }).join('')}<td class="agent-total">${number.format(totals.get(skill))}</td></tr>`; }).join('');
+  const rows = visibleSkills.map((skill) => { const agents = [...(byAgent.get(skill)?.entries() || [])].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])); const breakdown = agents.map(([agent, count]) => `<span class="skill-agent"><b>${escape(agent)}</b> ${number.format(count)}</span>`).join(''); return `<tr><th scope="row"><span class="skill-name">${escape(skill)}</span><span class="skill-agents">${breakdown}</span></th>${days.map((day) => { const count = counts.get(`${day.day}\u0000${skill}`) || 0; return `<td>${count ? number.format(count) : '<span class="agent-zero">-</span>'}</td>`; }).join('')}<td class="agent-total">${number.format(totals.get(skill))}</td></tr>`; }).join('');
   el.innerHTML = `<div class="agent-table-wrap"><table class="agent-table skill-table"><thead><tr><th scope="col">Skill · agent</th>${header}<th scope="col">Total</th></tr></thead><tbody>${rows}</tbody></table></div>`;
 }
 const activityDayNames = ['Lundi', 'Mardi', 'Mercredi', 'Jeudi', 'Vendredi', 'Samedi', 'Dimanche'];
@@ -402,6 +421,7 @@ function renderActivityHeatmap(cells = [], activityVersion = 0, activityRange = 
     return;
   }
   const values = cells.map((cell) => Number(cell.total) || 0), max = Math.max(...values, 0);
+  if (legend) legend.innerHTML = '';
   if (!max) { el.innerHTML = '<p class="muted activity-empty">Aucune activité sur la période.</p>'; if (summary) summary.textContent = 'Tokens utilisés · Europe/Paris'; return; }
   const thresholds = heatThresholds(cells);
   const peakIndex = values.indexOf(max), peak = cells[peakIndex];
@@ -431,11 +451,11 @@ function renderActivityHeatmap(cells = [], activityVersion = 0, activityRange = 
       const label = `${day} ${String(cell.hour).padStart(2, '0')} h : ${compact.format(Number(cell.total) || 0)} tokens · ${number.format(cell.sessions)} session${cell.sessions === 1 ? '' : 's'}`;
       return renderCell(cell, label, thresholds);
     }).join('');
-    const label = `${day} · total : ${compact.format(dayTotal.total)} tokens · ${number.format(dayTotal.sessions)} sessions`;
+    const label = `${day} · total : ${compact.format(dayTotal.total)} tokens`;
     return `<span class="activity-day">${day}</span>${row}${renderCell(dayTotal, label, dayTotalThresholds, ' activity-day-total-cell')}`;
   }).join('');
-  const totalRow = hourTotals.map((cell) => renderCell(cell, `${String(cell.hour).padStart(2, '0')} h · total : ${compact.format(cell.total)} tokens · ${number.format(cell.sessions)} sessions`, hourTotalThresholds, ' activity-total-cell')).join('');
-  const periodLabel = `Total période : ${compact.format(periodTotal.total)} tokens · ${number.format(periodTotal.sessions)} sessions`;
+  const totalRow = hourTotals.map((cell) => renderCell(cell, `${String(cell.hour).padStart(2, '0')} h · total : ${compact.format(cell.total)} tokens`, hourTotalThresholds, ' activity-total-cell')).join('');
+  const periodLabel = `Total période : ${compact.format(periodTotal.total)} tokens`;
   el.innerHTML = `<div class="activity-grid"><span class="activity-corner"></span>${hourLabels}<span class="activity-total-hour">Total</span>${rows}<span class="activity-total-day">Total</span>${totalRow}${renderCell(periodTotal, periodLabel, hourTotalThresholds, ' activity-total-cell')}</div>`;
 }
 function renderAdtention(balance) {
@@ -446,14 +466,26 @@ function renderAdtention(balance) {
   el.innerHTML = `<span><b>Gains ADtention</b>${note ? `<small>${note}</small>` : ''}</span><strong>${money.format(Number(balance.balanceUsd) || 0)}</strong>`;
 }
 function renderPricing(rows) {
-  $('#pricing-rows').innerHTML = rows.map((row) => `<tr data-platform="${escape(row.platform)}" data-model="${escape(row.model)}"><td class="muted">${escape(row.platform)}</td><td><input class="model-color" type="color" name="color" value="${colorInputValue(row.color || modelColor(row.model))}" aria-label="Couleur de ${escape(row.model)}"></td><td>${escape(row.model)}</td>${[['input_usd_per_million', 'input'], ['cached_input_usd_per_million', 'cached'], ['output_usd_per_million', 'output'], ['reasoning_usd_per_million', 'reasoning']].map(([field, name]) => `<td><input class="rate" type="text" inputmode="decimal" name="${name}"${name === 'reasoning' && row.platform === 'codex' ? ' disabled title="Raisonnement inclus dans la sortie pour Codex"' : ''} value="${row[field] ?? ''}" placeholder="—"></td>`).join('')}</tr>`).join('');
+  $('#pricing-rows').innerHTML = rows.map((row) => `<tr data-platform="${escape(row.platform)}" data-model="${escape(row.model)}"><td class="muted">${escape(row.platform)}</td><td><input class="model-color" type="color" name="color" value="${colorInputValue(row.color || modelColor(row.model))}" aria-label="Couleur de ${escape(row.model)}"></td><td>${escape(row.model)}</td>${[['input_usd_per_million', 'input'], ['cached_input_usd_per_million', 'cached'], ['output_usd_per_million', 'output'], ['reasoning_usd_per_million', 'reasoning']].map(([field, name]) => `<td><input class="rate" type="text" inputmode="decimal" name="${name}"${name === 'reasoning' && row.platform === 'codex' ? ' disabled title="Raisonnement inclus dans la sortie pour Codex"' : ''} aria-label="${escape(row.platform)} · ${escape(row.model)} · ${name}" value="${escape(row[field])}" placeholder="-"></td>`).join('')}</tr>`).join('');
 }
 const resetLabel = (iso) => {
-  if (!iso) return 'reset inconnu';
-  const date = new Date(iso), now = new Date();
-  const time = date.toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' });
-  return date.toDateString() === now.toDateString() ? `reset ${time}` : `reset ${date.toLocaleDateString('fr-FR', { day: 'numeric', month: 'short' })} ${time}`;
+  if (!iso) return 'réinitialisation inconnue';
+  return 'réinitialisation ' + quotaDate.format(new Date(iso));
 };
+const quotaDate = new Intl.DateTimeFormat('fr-FR', { timeZone: 'Europe/Paris', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
+function forecastLabel(window) {
+  const f = window.forecast;
+  if (window.remaining === 0) return '<div class="pace"><strong>Quota épuisé</strong></div>';
+  if (!f) return '<div class="pace muted">Projection en attente de données suffisantes.</div>';
+  const weekly = window.seconds > 86400;
+  const rate = (n) => (n * (weekly ? 24 : 1)).toLocaleString('fr-FR', { maximumFractionDigits: 1 });
+  const unit = weekly ? 'pts/jour' : 'pts/h';
+  const sample = f.recent ? (weekly ? `sur ${Math.round(f.hours)} h` : `sur ${Math.round(f.hours * 60)} min`) : 'depuis la remise à zéro';
+  const prediction = !f.hourly ? 'Aucune baisse mesurée' : f.exhaustsAt
+    ? 'Épuisement estimé le ' + quotaDate.format(new Date(f.exhaustsAt))
+    : `Environ ${Math.round(f.atReset)} % restants à la remise à zéro`;
+  return `<div class="pace${f.exhaustsAt ? ' at-risk' : ''}"><strong>${prediction}</strong><span>Rythme ${sample} · ${rate(f.hourly)} ${unit} · Pour tenir jusqu’au renouvellement, viser au plus ${rate(f.sustainableHourly)} ${unit}.</span></div>`;
+}
 const LIMIT_ALERT = 20; // seuil fixe : bandeau rouge + ligne pointillée sous ce % restant
 const HISTORY_MIN_POINTS = 4; // en dessous : message d'attente plutôt qu'un faux plat
 const readHistoryPref = () => { try { return localStorage.getItem('usage-monitor-history') === 'shown'; } catch { return false; } };
@@ -482,7 +514,7 @@ function paintHistory() {
   };
   const series = (key) => points.map((point, i) => ({ i, v: point[key] })).filter((point) => Number.isFinite(point.v));
   const primary = series('p'), secondary = series('s'), lastPoint = primary[primary.length - 1], lastSecondary = secondary[secondary.length - 1];
-  const currentValue = (items) => items.length ? `${Math.round(items[items.length - 1].v)} %` : '—';
+  const currentValue = (items) => items.length ? `${Math.round(items[items.length - 1].v)} %` : '-';
   const d = path('p'), area = d ? `${d}L${x(points.length - 1)},${y(0)}L0,${y(0)}Z` : '';
   const marker = lastPoint ? `<i class="spark-marker" data-tip="5 heures : ${Math.round(lastPoint.v)} % restants" style="left:${(lastPoint.i / Math.max(points.length - 1, 1) * 100).toFixed(2)}%;top:${y(lastPoint.v)}px"></i>` : '';
   const secondaryMarker = lastSecondary ? `<i class="spark-marker secondary" data-tip="Hebdo : ${Math.round(lastSecondary.v)} % restants" style="left:${(lastSecondary.i / Math.max(points.length - 1, 1) * 100).toFixed(2)}%;top:${y(lastSecondary.v)}px"></i>` : '';
@@ -518,7 +550,7 @@ function renderLimits(limits) {
   const showHistory = readHistoryPref();
   const low = (window) => window && Number.isFinite(window.remaining) && window.remaining < LIMIT_ALERT;
   const bar = (label, window, stale = false) => window
-    ? `<div class="limit${stale ? ' stale' : ''}${low(window) ? ' low' : ''}"><div class="limit-head"><b>${label}</b><span>${Math.round(window.remaining)}% restants · ${resetLabel(window.resetsAt)}</span></div><div class="limit-track"><i style="width:${Math.min(100, Math.max(0, window.remaining))}%"></i></div></div>`
+    ? `<div class="limit${stale ? ' stale' : ''}${low(window) ? ' low' : ''}"><div class="limit-head"><b>${label}</b><span>${Math.round(window.remaining)} % restants · ${resetLabel(window.resetsAt)}</span></div><div class="limit-track"><i style="width:${Math.min(100, Math.max(0, window.remaining))}%"></i></div>${stale ? '' : forecastLabel(window)}</div>`
     : `<div class="limit"><div class="limit-head"><b>${label}</b><span class="muted">indisponible</span></div></div>`;
   const networkNote = { timeout: 'délai dépassé vers chatgpt.com', dns: 'DNS ne résout pas chatgpt.com', tls: 'connexion TLS refusée par chatgpt.com', connection: 'connexion interrompue vers chatgpt.com', unknown: 'erreur réseau vers chatgpt.com' }[limits.reason];
   const note = { auth_expired: 'session Codex expirée, relance Codex', not_connected: 'Codex non connecté', not_applicable: 'sans objet (clé API)', network: networkNote || 'réseau injoignable (chatgpt.com)', rate_limited: 'OpenAI limite les appels, réessaie plus tard', service: 'service OpenAI en erreur', empty: 'réponse OpenAI sans fenêtres de quota' }[limits.status] || 'limites indisponibles pour le moment';
@@ -528,7 +560,7 @@ function renderLimits(limits) {
   const toggle = `<button id="limits-history-toggle" class="head-toggle" aria-pressed="${showHistory}">${showHistory ? 'Masquer le graphique' : 'Afficher le graphique'}</button>`;
   const bars = [['5 heures', limits.primary], ['Hebdo', limits.secondary]].filter(([, window]) => window).map(([label, window]) => bar(label, window, limits.status !== 'connected')).join('');
   const grid = `<div class="limit-grid">${bars}</div>${showHistory ? '<div class="limit-history" id="limit-history"></div>' : ''}`;
-  if (limits.status === 'connected') el.innerHTML = `<div class="panel-head"><h2>${title}</h2><span>${badge || 'temps réel'}</span>${toggle}</div>${grid}`;
+  if (limits.status === 'connected') el.innerHTML = `<div class="panel-head"><h2>${title}</h2><span>${badge || escape(ageLabel(limits.fetchedAt))}</span>${toggle}</div>${grid}`;
   else if (limits.primary || limits.secondary) el.innerHTML = `<div class="panel-head"><h2>${title}</h2><span class="muted">${badge ? `${badge} ` : ''}${escape(note)} · ${escape(ageLabel(limits.fetchedAt))}</span><span class="limit-actions"><button id="limits-retry">Réessayer</button>${toggle}</span></div>${grid}`;
   else el.innerHTML = `<div class="panel-head"><h2>Limites Codex</h2><span class="muted">${escape(note)}</span><button id="limits-retry">Réessayer</button></div>`;
   const retry = $('#limits-retry');
@@ -549,7 +581,7 @@ async function loadLimits(force = false) {
     limitsAt = Date.now();
     await historyPromise;
     paintHistory();
-    return { ok: true, limits };
+    return { ok: limits.status === 'connected', limits };
   } catch (error) {
     await historyPromise;
     return { ok: false, error };
@@ -565,16 +597,138 @@ function renderSplit(s) {
   if (!total) { $('#split-bar').innerHTML = ''; $('#split-costbar').innerHTML = ''; $('#split-legend').innerHTML = '<span class="muted">Aucune donnée.</span>'; return; }
   const track = (items, tip) => `<div class="split-track">${items.map(([label, value, color, denom]) => value > 0 ? `<i style="width:${value / denom * 100}%;background:${color}" data-tip="${escape(tip(label, value, denom))}"></i>` : '').join('')}</div>`;
   const costParts = parts.map(([label, key, , color]) => [label, Number(s[`${key}_${mode}_cost`]) || 0, color]);
+  const unpriced = s.missing_price_tokens > 0 && !s.api_cost;
   const costTotal = costParts.reduce((sum, [, value]) => sum + value, 0);
   $('#split-bar').innerHTML = `<div class="split-row"><span class="split-rowlabel">Tokens</span>${track(parts.map(([label, , value, color]) => [label, value, color, total]), (label, value, denom) => `${label} : ${compact.format(value)} (${pct(value, denom)})`)}</div>`;
   $('#split-costbar').innerHTML = costTotal
     ? `<div class="split-row"><span class="split-rowlabel">${escape(modeLabel())}</span>${track(costParts.map(([label, value, color]) => [label, value, color, costTotal]), (label, value, denom) => `${label} : ${money.format(value)} (${pct(value, denom)})`)}</div>`
-    : '<span class="muted">Aucun coût sur la période.</span>';
-  $('#split-legend').innerHTML = parts.map(([label, key, value, color]) => `<span class="split-key"><i class="dot" style="background:${color}"></i><span class="split-keycol"><span><label>${escape(label)}</label> <small>${compact.format(value)} · ${pct(value, total)}</small></span><small class="split-cost">${money.format(Number(s[`${key}_${mode}_cost`]) || 0)}</small></span></span>`).join('');
+    : unpriced ? '<span class="muted">Tarifs manquants sur la période.</span>' : '<span class="muted">Aucun coût sur la période.</span>';
+  $('#split-legend').innerHTML = parts.map(([label, key, value, color]) => `<span class="split-key"><i class="dot" style="background:${color}"></i><span class="split-keycol"><span><label>${escape(label)}</label> <small>${compact.format(value)} · ${pct(value, total)}</small></span><small class="split-cost">${unpriced ? '' : money.format(Number(s[`${key}_${mode}_cost`]) || 0)}</small></span></span>`).join('');
 }
-function renderSources(sources) { $('#sources').innerHTML = sources.map((source) => `<span class="source"><i class="status-dot ${source.status === 'connected' ? 'connected' : ''}"></i><b>${escape(source.platform)}</b><span class="muted">${source.status === 'connected' ? `${number.format(source.sessions)} sessions` : 'non connecté'}${source.lastRefreshAt ? ` · actualisé ${relative(source.lastRefreshAt)}` : ''}</span></span>`).join(''); }
+function renderSources(sources) { $('#sources').innerHTML = sources.map((source) => `<span class="source"><i class="status-dot ${source.status === 'connected' ? 'connected' : ''}"></i><b>${escape(source.platform)}</b><span class="muted">${source.status === 'connected' ? `${number.format(source.sessions)} sessions` : source.status === 'idle' ? 'collecte à la demande' : 'non connecté'}${source.lastRefreshAt ? ` · actualisé ${relative(source.lastRefreshAt)}` : ''}</span></span>`).join(''); }
+let pricingDirty = false;
+function renderFilters(options) {
+  const platform = $('#platform').value;
+  const agent = $('#agent');
+  const current = agent.value;
+  const agents = [...new Set(options.filter((row) => !platform || row.platform === platform).map((row) => row.agent))].sort();
+  agent.replaceChildren(new Option('Tous les agents', ''), ...agents.map((name) => new Option(name, name)));
+  if (agents.includes(current)) agent.value = current;
+  const filters = $('#active-filters');
+  filters.replaceChildren();
+  for (const key of ['model', 'project']) {
+    const input = $(`#${key}`);
+    if (!input.value) continue;
+    const button = document.createElement('button');
+    button.textContent = `${key === 'model' ? 'Modèle' : 'Projet'} · ${input.value}  ×`;
+    button.setAttribute('aria-label', `Retirer le filtre ${input.value}`);
+    button.onclick = () => { input.value = ''; load(); };
+    filters.append(button);
+  }
+  $('#skills-panel').hidden = platform === 'codex' || Boolean($('#model').value || $('#project').value);
+  $('#limits').hidden = platform === 'opencode';
+}
+const sessionDate = new Intl.DateTimeFormat('fr-FR', { timeZone: 'Europe/Paris', dateStyle: 'short', timeStyle: 'short' });
+let conversationRows = [], sessionPage = 0;
+const openConversations = new Set();
+const threadPages = new Map();
+const pageSize = 10;
+function renderSessions(rows, count) {
+  conversationRows = rows;
+  $('#session-summary').textContent = `${number.format(count)} sur la période`;
+  paintConversations();
+}
+
+function sessionMetrics(row, share = '') {
+  const amount = row.missing && !row.api_cost ? 'Tarif manquant' : money.format(row.api_cost) + (row.missing ? ' (partiel)' : '');
+  const calls = row.historical ? (row.calls ? `≥ ${number.format(row.calls)}` : 'Inconnu') : number.format(row.calls);
+  return `<td>${escape(row.models?.replaceAll(',', ', ') || 'Modèle inconnu')}</td>
+    <td>${calls}</td><td>${number.format(row.total)}${share ? `<small>${share} %</small>` : ''}</td><td>${amount}</td>`;
+}
+
+function threadMatches(thread, search) {
+  return [thread.id, thread.nickname, thread.role, thread.agent, thread.models].join(' ').toLocaleLowerCase('fr-FR').includes(search);
+}
+
+function threadRows(row, search, parentMatches) {
+  const visible = parentMatches ? row.threads : row.threads.filter((thread) => threadMatches(thread, search));
+  const page = Math.min(threadPages.get(row.session) || 0, Math.ceil(visible.length / pageSize) - 1);
+  const start = page * pageSize, end = Math.min(visible.length, start + pageSize);
+  const lines = visible.slice(start, end).map((thread) => {
+    const name = thread.child ? thread.nickname || 'Sous-agent' : 'Principal';
+    const role = thread.child ? thread.role || 'Sous-agent' : thread.agent;
+    const share = (100 * thread.total / row.total).toLocaleString('fr-FR', { maximumFractionDigits: 1 });
+    return `<tr class="conversation-thread"><td title="${escape(thread.id)}">${escape(name)}<small>${escape(role)} · ${escape(thread.id.slice(-8))}</small></td>
+      <td class="project">${escape(shortProject(thread.project))}</td><td>${sessionDate.format(new Date(thread.lastAt))}</td>${sessionMetrics(thread, share)}</tr>`;
+  }).join('');
+  if (visible.length <= pageSize && parentMatches) return lines;
+  const button = (label, index, disabled) => `<button data-parent="${escape(row.session)}" data-page="${index}" ${disabled ? 'disabled' : ''}>${label}</button>`;
+  return lines + `<tr class="conversation-thread thread-navigation"><td colspan="7"><div class="conversation-controls session-pages">
+    <span>${parentMatches ? 'Agents' : 'Agents trouvés'} · ${start + 1} à ${end} sur ${visible.length}</span>
+    ${visible.length > pageSize ? button('Précédents', page - 1, start === 0) + button('Suivants', page + 1, end === visible.length) : ''}
+    </div></td></tr>`;
+}
+
+function paintConversations() {
+  const search = $('#session-search').value.trim().toLocaleLowerCase('fr-FR');
+  const childrenOnly = $('#session-children').checked;
+  const parentMatches = (row) => !search || [row.title, row.session, shortProject(row.project), row.models]
+    .join(' ').toLocaleLowerCase('fr-FR').includes(search);
+  const rows = conversationRows.filter((row) => {
+    if (childrenOnly && !row.threads?.some((thread) => thread.child)) return false;
+    return parentMatches(row) || row.threads?.some((thread) => threadMatches(thread, search));
+  });
+  const sort = $('#session-sort').value;
+  if (sort === 'recent') rows.sort((a, b) => Date.parse(b.lastAt) - Date.parse(a.lastAt));
+  if (sort === 'calls') rows.sort((a, b) => b.calls - a.calls);
+  sessionPage = Math.max(0, Math.min(sessionPage, Math.ceil(rows.length / pageSize) - 1));
+  const start = sessionPage * pageSize, end = Math.min(start + pageSize, rows.length);
+  $('#session-prev').disabled = !start;
+  $('#session-next').disabled = end >= rows.length;
+  $('#session-count').textContent = rows.length ? `${start + 1} à ${end} sur ${number.format(rows.length)}` : 'Aucun résultat';
+  const focused = document.activeElement?.dataset.conversation;
+  $('#session-rows').innerHTML = rows.slice(start, end).map((row) => {
+    const threads = row.threads || [];
+    const expanded = openConversations.has(row.session);
+    const children = threads.filter((thread) => thread.child);
+    const n = children.length, share = children.reduce((sum, t) => sum + t.total, 0) * 100 / row.total;
+    const label = escape(row.title || `${row.platform === 'codex' ? 'Codex' : 'OpenCode'} · ${row.session.split(':').at(-1).slice(-8)}`);
+    const caption = [row.title ? row.session.slice(-8) : '', n ? `${n} sous-agent${n > 1 ? 's' : ''} · ${share.toLocaleString('fr-FR', { maximumFractionDigits: 1 })} %` : '', row.historical ? 'Historique incomplet' : ''].filter(Boolean).join(' · ');
+    const title = threads.length
+      ? `<button class="conversation" data-conversation="${escape(row.session)}" aria-expanded="${expanded}">${label}</button>`
+      : label;
+    const main = `<tr><td class="conversation-title" title="${escape(row.session)}">${title}<small>${escape(caption)}</small></td>
+      <td class="project" title="${escape(row.project)}">${escape(shortProject(row.project))}</td>
+      <td>${sessionDate.format(new Date(row.lastAt || row.firstAt))}</td>${sessionMetrics(row)}</tr>`;
+    return expanded && threads.length ? main + threadRows(row, search, parentMatches(row)) : main;
+  }).join('') || '<tr><td colspan="7">Aucune conversation ne correspond aux filtres.</td></tr>';
+  if (focused) [...$('#session-rows').querySelectorAll('button')].find((b) => b.dataset.conversation === focused)?.focus({ preventScroll: true });
+}
+$('#session-rows').onclick = (event) => {
+  const button = event.target.closest('button');
+  if (button?.dataset.parent) {
+    threadPages.set(button.dataset.parent, Number(button.dataset.page));
+    paintConversations();
+    const parent = [...$('#session-rows').querySelectorAll('button')].find((item) => item.dataset.conversation === button.dataset.parent);
+    parent?.focus({ preventScroll: true });
+    parent?.scrollIntoView({ block: 'nearest' });
+    return;
+  }
+  const id = button?.dataset.conversation;
+  if (!id) return;
+  if (openConversations.has(id)) openConversations.delete(id);
+  else openConversations.add(id);
+  paintConversations();
+};
+for (const selector of ['#session-search', '#session-children', '#session-sort']) {
+  $(selector).oninput = () => { sessionPage = 0; threadPages.clear(); paintConversations(); };
+}
+$('#session-prev').onclick = () => { sessionPage--; paintConversations(); };
+$('#session-next').onclick = () => { sessionPage++; paintConversations(); };
 function render(data) {
   const s = data.summary, cost = s[$('#cost-mode').value];
+  renderFilters(data.options);
+  renderSessions(data.conversations ?? data.topSessions, data.summary.sessions);
   const models = mergeByModel(data.models);
   const projects = mergeByModel(data.projects.map((row) => ({ ...row, label: shortProject(row.label) })));
   const daily = data.daily.map((day) => ({ ...day, series: mergeByModel(day.series) }));
@@ -583,19 +737,50 @@ function render(data) {
   const openTotal = (Number(s.opencode_input)||0) + (Number(s.opencode_cached)||0);
   const openFloat = openTotal ? Math.min(1, Number(s.opencode_cached)/openTotal) * 100 : null;
   const fmt = (v) => {
-    if (v == null || Number.isNaN(v)) return '—';
+    if (v == null || Number.isNaN(v)) return '-';
     if (v >= 99.5 && v < 100) return `${v.toFixed(1)}%`;
     if (v > 99.95) return '100%';
     return `${Math.round(v)}%`;
   };
-  const cacheValue = `<span class="cache-breakdown"><span><small>Codex</small><b>${fmt(codexFloat)}</b></span><span><small>OpenCode</small><b>${fmt(openFloat)}</b></span></span>`;
+  const cacheValue = $('#platform').value
+    ? fmt($('#platform').value === 'codex' ? codexFloat : openFloat)
+    : `<span class="cache-breakdown"><span><small>Codex</small><b>${fmt(codexFloat)}</b></span><span><small>OpenCode</small><b>${fmt(openFloat)}</b></span></span>`;
   const saved = Number(s.cache_saved) || 0;
   const missing = Number(s.missing_price_tokens) || 0;
   const missingModels = Number(s.missing_price_models) || 0;
-  const cacheNote = saved > 0 ? `${money.format(saved)} économisés` : 'Économie calculée sur la période';
-  const cacheTitle = 'Prompt cache (période filtrée) : Codex = cached / input, OpenCode = cached / (input + cached). % sur tokens prompt. Économie = cached × (prix input − prix cache) sur période filtrée.';
-  $('#metrics').innerHTML = [metric('Sessions', number.format(s.sessions)), metric('Tokens totaux', compact.format(s.total)), metric('Prompt cache', cacheValue, cacheNote, cacheTitle), metric('Modèle principal', topModel?.label || '—', '', topModel?.label || ''), metric(modeLabel(), cost == null ? '—' : money.format(cost), cost == null ? 'prix manquants' : (missing > 0 ? `${compact.format(missing)} tokens sans prix ni coût reporté (${missingModels} modèle${missingModels > 1 ? 's' : ''})` : 'tarifs API ou coût exact'))].join('');
-  renderDonut('model-donut', 'model-total', models, 'model'); renderDonut('platform-donut', 'platform-total', data.platforms, 'platform'); renderDonut('project-donut', 'project-total', projects, 'project'); renderSplit(s); renderChart(daily, data.range, data.pricing); renderAgentDaily(data.agentDaily, data.agentRange || data.range); renderAgentsControls(data.agentRange); renderSkillDaily(data.skillDaily, data.range, data.skillSource || data.skillStatus); renderActivityHeatmap(data.activity, data.activityVersion, data.activityRange); renderAdtention(data.adtention); if (!$('#pricing').contains(document.activeElement)) renderPricing(data.pricing); renderSources(data.sources);
+  const cacheNote = saved > 0 ? `${money.format(saved)} de remise API estimée` : 'Part des entrées en cache';
+  const cacheTitle = 'Entrées en cache divisées par le total des entrées, cache compris. La remise dépend des tarifs renseignés.';
+  const unpriced = missing > 0 && !cost;
+  const priceNote = missing ? `<a href="#prices-panel">${compact.format(missing)} tokens sans tarif · ${missingModels} modèle${missingModels > 1 ? 's' : ''}</a>` : 'Hors abonnement';
+  const codexTotal = $('#platform').value === 'codex' && s.total > 0;
+  const uncached = Math.max(0, s.total - s.codex_cached);
+  const tokenNote = codexTotal ? `${compact.format(uncached)} hors cache · ${compact.format(s.codex_cached)} en cache` : `${number.format(s.total)} tokens`;
+  const tokenDetail = codexTotal
+    ? `${number.format(s.total)} tokens au total, dont ${number.format(s.codex_cached)} entrées relues en cache. Les entrées hors cache et les sorties représentent ${number.format(uncached)} tokens.`
+    : number.format(s.total);
+  $('#metrics').innerHTML = [
+    metric('Sessions', number.format(s.sessions), s.historical_tokens ? `${number.format(s.calls)} appels recensés · historique partiel` : `${number.format(s.calls)} appels modèle`),
+    metric('Tokens totaux', compact.format(s.total), s.historical_tokens ? `dont ${compact.format(s.historical_tokens)} sans fichier source` : tokenNote, tokenDetail),
+    metric('Cache des prompts', cacheValue, cacheNote, cacheTitle),
+    metric('Modèle principal', escape(topModel?.label || '-'), '', topModel?.label || ''),
+    metric(missing && cost ? 'Estimation API partielle' : modeLabel(), unpriced || cost == null ? 'Indisponible' : money.format(cost), priceNote),
+  ].join('');
+  const editPrice = $('#metrics a');
+  if (editPrice) editPrice.onclick = () => { $('#prices-panel').open = true; };
+  const onePlatform = Boolean($('#platform').value);
+  $('#breakdown-title').textContent = onePlatform ? 'Utilisation par agent' : 'Utilisation par plateforme';
+  renderDonut('model-donut', 'model-total', models, 'model');
+  renderDonut('platform-donut', 'platform-total', onePlatform ? data.agents : data.platforms, onePlatform ? 'agent' : 'platform');
+  renderDonut('project-donut', 'project-total', projects, 'project');
+  renderSplit(s);
+  renderChart(daily, data.range, data.pricing);
+  renderAgentDaily(data.agentDaily, data.agentRange || data.range);
+  renderAgentsControls(data.agentRange);
+  renderSkillDaily(data.skillDaily, data.range, data.skillSource || data.skillStatus);
+  renderActivityHeatmap(data.activity, data.activityVersion, data.activityRange);
+  renderAdtention(data.adtention);
+  if (!pricingDirty && !$('#pricing').contains(document.activeElement)) renderPricing(data.pricing);
+  renderSources(data.sources);
 }
 let loadVersion = 0;
 let refreshPromise = null;
@@ -608,10 +793,11 @@ let visibilityTimer = 0;
 let skillStatusTimer = 0;
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 async function startRefresh() {
-  const response = await fetch('/api/refresh', { method: 'POST' });
+  const url = $('#platform').value === 'codex' ? '/api/refresh?platform=codex' : '/api/refresh';
+  const response = await fetch(url, { method: 'POST' });
   const started = await response.json();
   if (!response.ok) throw new Error(started.error || 'Refresh impossible');
-  const deadline = Date.now() + 120000;
+  const deadline = Date.now() + 610000;
   while (Date.now() < deadline) {
     const statusResponse = await fetch('/api/refresh/status');
     const status = await statusResponse.json();
@@ -627,9 +813,14 @@ async function startRefresh() {
 function paint(data, version) {
   if (version !== loadVersion) return;
   makeColors(data);
-  render(data); $('#status').textContent = `${number.format(data.summary.sessions)} sessions · actualisé ${new Date().toLocaleTimeString('fr-FR')}`;
+  render(data);
+  const platform = $('#platform').value;
+  const source = data.sources.find((row) => row.platform === platform);
+  const status = data.refreshing || source?.status === 'idle' ? 'Collecte en cours…' : source?.status === 'not_connected' ? 'Source indisponible · données locales' : `Actualisé à ${new Date(source?.lastRefreshAt || Date.now()).toLocaleTimeString('fr-FR')}`;
+  $('#status').textContent = `${status} · ${data.range.start} au ${data.range.end}`;
   clearTimeout(skillStatusTimer);
-  if (data.skillStatus === 'loading') skillStatusTimer = setTimeout(() => load(), 1000);
+  if (data.refreshing) skillStatusTimer = setTimeout(() => { if (!refreshPromise) load(); }, 1000);
+  if ($('#platform').value === 'codex') return;
   fetch('/api/adtention/balance')
     .then((response) => response.ok ? response.json() : null)
     .then((balance) => { if (version === loadVersion) renderAdtention(balance); })
@@ -642,42 +833,38 @@ function flushPendingData() {
   paint(data, version);
 }
 function requestRefresh() {
-  if (manualRefreshPromise) return;
+  if (manualRefreshPromise) { refreshQueued = true; return; }
   if (document.hidden || scrolling) { refreshQueued = true; return; }
   refreshQueued = false;
   load(true);
 }
 async function load(refresh = false) {
-  const version = ++loadVersion;
-  if (activityFollowsCurrent) activityWeekStart = currentActivityWeek().start;
-  if (agentsFollowCurrent) agentsWeekStart = currentActivityWeek().start;
-  let refreshResult = null;
-  try {
-    if (refresh) {
+  // La collecte peut durer plusieurs secondes. Les filtres restent utilisables sur le cache.
+  if (refresh) {
+    try {
       refreshPromise ||= startRefresh().finally(() => { refreshPromise = null; });
-      refreshResult = await refreshPromise;
+      const result = await refreshPromise;
+      return { ...await load(), refresh: result };
+    } catch (error) {
+      $('#status').textContent = 'Collecte indisponible · données locales conservées';
+      return { ok: false, error };
     }
-    const dataResponse = await fetch(`/api/data?${filterQuery()}`);
-    if (!dataResponse.ok) throw new Error('Données indisponibles');
-    const data = await dataResponse.json();
-    if (version !== loadVersion) return { ok: true, superseded: true, refresh: refreshResult };
-    if (scrolling) pendingData = { data, version };
-    else paint(data, version);
-    return { ok: true, refresh: refreshResult };
-  } catch (error) {
-    refreshPromise = null;
-    if (version === loadVersion) $('#status').textContent = 'Connexion impossible · nouvelle tentative automatique';
-    return { ok: false, error };
   }
-}
-async function loadActivityWeek() {
   const version = ++loadVersion;
+  if ($('#from').value && $('#to').value && $('#from').value > $('#to').value) {
+    $('#status').textContent = 'La date de début doit précéder la date de fin.';
+    return { ok: false, error: new Error($('#status').textContent) };
+  }
   if (activityFollowsCurrent) activityWeekStart = currentActivityWeek().start;
   if (agentsFollowCurrent) agentsWeekStart = currentActivityWeek().start;
   try {
     const dataResponse = await fetch(`/api/data?${filterQuery()}`);
-    if (!dataResponse.ok) throw new Error('Données indisponibles');
     const data = await dataResponse.json();
+    if (!dataResponse.ok) {
+      const error = new Error(data.error || 'Données indisponibles');
+      if (version === loadVersion) $('#status').textContent = error.message;
+      return { ok: false, error };
+    }
     if (version !== loadVersion) return { ok: true, superseded: true };
     if (scrolling) pendingData = { data, version };
     else paint(data, version);
@@ -687,6 +874,7 @@ async function loadActivityWeek() {
     return { ok: false, error };
   }
 }
+function loadActivityWeek() { return load(); }
 $('#refresh').onclick = () => {
   if (manualRefreshPromise) return;
   const button = $('#refresh'), feedback = $('#refresh-feedback');
@@ -696,16 +884,19 @@ $('#refresh').onclick = () => {
     if (!dataResult.ok) throw dataResult.error;
     const codex = dataResult.refresh?.codex;
     const opencode = dataResult.refresh?.opencode;
-    const failedSource = [['Codex', codex], ['OpenCode', opencode]].find(([, source]) => source?.error || source?.status === 'not_connected');
-    if (failedSource) throw new Error(failedSource[1].error || `Collecte ${failedSource[0]} indisponible`);
-    const imported = Number(codex?.imported) || 0;
+    const selected = $('#platform').value;
+    const sources = selected ? [selected === 'codex' ? codex : opencode] : [codex, opencode];
+    const available = sources.filter((source) => source && !source.error && source.status !== 'not_connected');
+    if (!available.length) throw new Error('Source indisponible · données locales conservées');
     button.textContent = 'Actualisé ✓';
-    feedback.textContent = !limitsResult.ok ? `Données à jour (${imported} session${imported > 1 ? 's' : ''}) · quotas indisponibles` : imported ? `${imported} session${imported > 1 ? 's' : ''} importée${imported > 1 ? 's' : ''}` : codex?.skipped ? 'Aucune nouvelle session' : 'Données à jour';
+    feedback.textContent = available.length < sources.length ? 'Une source indisponible'
+      : !limitsResult.ok && selected !== 'opencode' ? 'Données à jour · quotas indisponibles' : 'Données à jour';
   }).catch((error) => {
     button.textContent = 'Réessayer'; feedback.textContent = error?.message || 'Actualisation impossible';
     if (error?.message) $('#status').textContent = error.message;
   }).finally(() => {
     manualRefreshPromise = null;
+    if (refreshQueued) requestRefresh();
     setTimeout(() => { button.disabled = false; button.textContent = 'Actualiser'; button.classList.remove('is-refreshing'); feedback.classList.remove('visible'); }, 1800);
   });
 };
@@ -740,7 +931,19 @@ $('#theme').addEventListener('change', () => {
 });
 themeMedia.addEventListener('change', () => { if (themePreference === 'system') applyTheme('system'); });
 const updateTokenThresholdState = () => { $('#min-tokens').disabled = $('#metric').value !== 'total'; };
-['#metric', '#cost-mode', '#platform', '#agent', '#model', '#project', '#from', '#to', '#chart-granularity', '#min-tokens'].forEach((id) => $(id).addEventListener('input', () => { if (id === '#from' || id === '#to') $('#period').value = 'custom'; if (id === '#metric') updateTokenThresholdState(); load(); }));
+['#metric', '#platform', '#agent', '#from', '#to', '#chart-granularity', '#min-tokens'].forEach((id) => $(id).addEventListener('input', () => {
+  if (id === '#metric') updateTokenThresholdState();
+  if (id === '#platform') {
+    $('#agent').value = '';
+    load().then(() => {
+      if ($('#platform').value === 'codex') return;
+      if (refreshPromise) refreshPromise.then(requestRefresh, requestRefresh);
+      else requestRefresh();
+    });
+    return;
+  }
+  load();
+}));
 $('#period').addEventListener('input', () => { setPeriod(); load(); });
 const bindDisplayLimit = (id, key, assign, fallback = 5) => {
   $(id).value = String(readDisplayLimit(key, fallback));
@@ -754,6 +957,8 @@ const bindDisplayLimit = (id, key, assign, fallback = 5) => {
 bindDisplayLimit('#skills-limit', skillsLimitPreferenceKey, (value) => { skillsLimit = value; });
 bindDisplayLimit('#model-limit', modelLimitPreferenceKey, (value) => { modelLimit = value; });
 bindDisplayLimit('#project-limit', projectLimitPreferenceKey, (value) => { projectLimit = value; }, 4);
+bindOpenPreference('#sessions-panel', 'usage-monitor-panel-sessions');
+$('#sessions-panel').addEventListener('toggle', () => { if ($('#sessions-panel').open) load(); });
 bindOpenPreference('#agents-panel', agentsPanelPreferenceKey);
 bindOpenPreference('#skills-panel', skillsPanelPreferenceKey);
 const normalizeRate = (input) => {
@@ -761,6 +966,7 @@ const normalizeRate = (input) => {
   if (input.value.trim() !== '' && Number.isFinite(num) && num >= 0) input.value = String(num).replace('.', ',');
 };
 
+$('#pricing-rows').addEventListener('input', () => { pricingDirty = true; });
 $('#pricing-rows').addEventListener('focusout', (event) => { if (event.target.matches('.rate')) normalizeRate(event.target); });
 $('#pricing').addEventListener('submit', async (event) => {
   event.preventDefault();
@@ -770,6 +976,7 @@ $('#pricing').addEventListener('submit', async (event) => {
   try {
     const response = await fetch('/api/pricing', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ pricing }) });
     if (!response.ok) throw new Error((await response.json()).error || 'Enregistrement impossible');
+    pricingDirty = false;
     await load();
     button.textContent = 'Prix enregistrés ✓'; feedback.textContent = 'Tarifs mis à jour';
   } catch (error) {
@@ -784,7 +991,7 @@ async function checkVersion() {
     const info = await (await fetch('/api/version')).json();
     localCommit = info.commit || null;
     if (!assetStamp) assetStamp = info.stamp;
-    else if (info.stamp !== assetStamp) location.reload();
+    else if (info.stamp !== assetStamp && !pricingDirty) location.reload();
   } catch { /* garde la page telle quelle */ }
 }
 async function checkUpdate() {
@@ -805,4 +1012,4 @@ $('#update').onclick = async () => {
     location.reload();
   } catch (error) { alert(error.message); button.disabled = false; button.textContent = '↓ Nouvelle version'; }
 };
-setPeriod(); updateTokenThresholdState(); watchTips(); load(); loadLimits(true); checkVersion().then(checkUpdate); setInterval(checkUpdate, 300000); setInterval(() => { if (document.hidden || scrolling) { refreshQueued = true; return; } requestRefresh(); loadLimits(); checkVersion(); }, 60000);
+setPeriod(); updateTokenThresholdState(); watchTips(); load().then(requestRefresh); loadLimits(); checkVersion().then(checkUpdate); setInterval(checkUpdate, 300000); setInterval(() => { if (document.hidden || scrolling) { refreshQueued = true; return; } requestRefresh(); loadLimits(); checkVersion(); }, 60000);

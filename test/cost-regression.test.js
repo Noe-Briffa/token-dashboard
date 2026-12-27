@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { buildCosts, cost, missingPriceCond, tokenTotal } from '../src/costs.js';
-import { importSessions, openDatabase } from '../src/collector.js';
+import { collectCodexAsync, importSessions, openDatabase } from '../src/collector.js';
 
 // Non-regression : le raisonnement Codex est inclus dans la sortie,
 // jamais ajoute (total = input + output). OpenCode garde des compteurs disjoints.
@@ -75,4 +75,47 @@ test('free models never inherit family pricing', () => {
   assert.equal(row.input_usd_per_million, 0);
   assert.equal(row.output_usd_per_million, 0);
   db.close(); fs.rmSync(directory, { recursive: true, force: true });
+});
+
+test('Codex Standard rates apply per call across the 272000 input threshold and preserve custom prices', async (t) => {
+  const { directory, db } = fresh();
+  t.after(() => { db.close(); fs.rmSync(directory, { recursive: true, force: true }); });
+  const timestamp = '2026-09-11T08:00:00Z';
+  const event = (input, calls) => ({ timestamp, type: 'event_msg', payload: { info: { total_token_usage: {
+    input_tokens: input, cached_input_tokens: 1000 * calls, output_tokens: 100 * calls, total_tokens: input + 100 * calls,
+  } } } });
+  const records = [
+    { type: 'session_meta', timestamp, payload: { id: 'long', model_provider: 'openai' } },
+    { type: 'turn_context', timestamp, payload: { model: 'gpt-6.3-astra' } },
+    event(0, 0), event(272000, 1), event(544001, 2),
+  ];
+  fs.writeFileSync(path.join(directory, 'usage.jsonl'), records.map(JSON.stringify).join('\n'));
+  assert.equal((await collectCodexAsync(db, { root: directory })).imported, 2);
+  const rows = db.prepare(`SELECT s.long_context tier, ${cost} amount ${join} ORDER BY tier`).all();
+  assert.deepEqual(rows.map((row) => row.tier), [0, 1]);
+  assert.ok(Math.abs(rows[0].amount - (271000 * 8 + 1000 * 0.4 + 100 * 40) / 1e6) < 1e-10);
+  assert.ok(Math.abs(rows[1].amount - (271001 * 16 + 1000 * 0.8 + 100 * 60) / 1e6) < 1e-10);
+  const item = { platform: 'codex', agent: 'Codex Desktop', model: 'gpt-6.2-sol', input: 100, id: 'sol', sourcePath: 'sol' };
+  importSessions(db, [item]);
+  const rate = db.prepare('SELECT input_usd_per_million amount FROM model_pricing WHERE model=?');
+  assert.equal(rate.get(item.model).amount, 2);
+  seed(db, 'codex', item.model, 7, 0.2, 11, 0);
+  importSessions(db, [item]);
+  assert.equal(rate.get(item.model).amount, 7);
+});
+
+test('opening an old database repairs displaced units without changing valid rates or colors', () => {
+  const { directory, db } = fresh();
+  db.exec(`INSERT INTO model_pricing (platform, model, input_usd_per_million, provider, pricing_unit, per_minute_usd, color, updated_at)
+    VALUES ('codex', 'legacy', 3, NULL, 'openai', 'per_1M_tokens', '#112233', 'before'),
+           ('codex', 'saved', 5, 'openai', 'per_1M_tokens', 'per_1M_tokens', '#445566', 'before'),
+           ('opencode', 'valid', 7, 'meta', 'per_1M_tokens', 0.7, '#abcdef', 'before')`);
+  db.close();
+  const reopened = openDatabase(path.join(directory, 'usage.sqlite'));
+  const items = reopened.prepare('SELECT * FROM model_pricing ORDER BY model').all();
+  assert.deepEqual(items.map((r) => [r.input_usd_per_million, r.pricing_unit, r.per_minute_usd, r.color]), [
+    [3, 'per_1M_tokens', null, '#112233'], [5, 'per_1M_tokens', null, '#445566'], [7, 'per_1M_tokens', 0.7, '#abcdef'],
+  ]);
+  reopened.close();
+  fs.rmSync(directory, { recursive: true, force: true });
 });

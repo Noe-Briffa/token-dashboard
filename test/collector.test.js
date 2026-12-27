@@ -5,7 +5,9 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { DatabaseSync } from 'node:sqlite';
-import { collectCodex, collectCodexAsync, collectCodexLimits, collectOpenCode, collectOpenCodeSkillsAsync, importOpenCodeSkillEvents, importSessions, normalizeLimits, normalizeSession, openDatabase, parseCodexSession, parseOpenCodeSkills, recordLimitsHistory } from '../src/collector.js';
+import zlib from 'node:zlib';
+import { missingPriceCond, nonemptyRow, tokenTotal } from '../src/costs.js';
+import { collectCodex, collectCodexAsync, collectCodexLimits, forecastLimits, collectOpenCode, collectOpenCodeAsync, collectOpenCodeSkillsAsync, importOpenCodeSkillEvents, importSessions, normalizeLimits, normalizeSession, openDatabase, parseCodexSession, parseOpenCodeSkills, recordLimitsHistory } from '../src/collector.js';
 import { mergeLegacyData } from '../src/storage.js';
 
 const temp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'usage-monitor-'));
@@ -190,9 +192,9 @@ test('computes net token totals per platform without double-counting cache', () 
     { platform: 'codex', agent: 'Codex CLI', id: 'net-1', sourcePath: 'net-1', model: 'gpt-x', input: 100, cached: 60, output: 20, reasoning: 10, total: 130 },
     { platform: 'opencode', agent: 'OpenCode', id: 'net-2', sourcePath: 'net-2', model: 'gpt-x', input: 100, cached: 75, output: 25, reasoning: 15, total: 215 },
   ]);
-  const total = `(CASE WHEN s.platform='codex' THEN s.input_tokens + s.output_tokens + s.reasoning_tokens ELSE s.input_tokens + s.cached_input_tokens + s.output_tokens + s.reasoning_tokens END)`;
+  const total = tokenTotal;
   const rows = db.prepare(`SELECT s.platform platform, SUM(${total}) t FROM sessions s GROUP BY s.platform ORDER BY s.platform`).all();
-  assert.deepEqual(rows.map((r) => ({ ...r })), [{ platform: 'codex', t: 130 }, { platform: 'opencode', t: 215 }]);
+  assert.deepEqual(rows.map((r) => ({ ...r })), [{ platform: 'codex', t: 120 }, { platform: 'opencode', t: 215 }]);
   db.close(); fs.rmSync(directory, { recursive: true, force: true });
 });
 
@@ -206,8 +208,8 @@ test('flags zero-priced rows as missing prices but stays silent with real prices
     { platform: 'opencode', agent: 'OpenCode', id: 'm-2', sourcePath: 'm-2', model: 'paid-x', input: 10, cached: 0, output: 5, reasoning: 0, total: 15 },
     { platform: 'opencode', agent: 'OpenCode', id: 'm-3', sourcePath: 'm-3', model: 'free-x', input: 7, cached: 0, output: 0, reasoning: 0, total: 7, reportedCost: 0.5 },
   ]);
-  const cond = `(COALESCE(s.reported_cost_usd,0)=0 AND (p.model IS NULL OR (COALESCE(p.input_usd_per_million,0)=0 AND COALESCE(p.cached_input_usd_per_million,0)=0 AND COALESCE(p.output_usd_per_million,0)=0 AND COALESCE(p.reasoning_usd_per_million,0)=0 AND COALESCE(p.cache_writes_usd_per_million,0)=0 AND COALESCE(p.per_minute_usd,0)=0)))`;
-  const total = `(CASE WHEN s.platform='codex' THEN s.input_tokens + s.output_tokens + s.reasoning_tokens ELSE s.input_tokens + s.cached_input_tokens + s.output_tokens + s.reasoning_tokens END)`;
+  const cond = missingPriceCond;
+  const total = tokenTotal;
   const row = db.prepare(`SELECT COALESCE(SUM(CASE WHEN ${cond} THEN ${total} ELSE 0 END),0) t, COUNT(DISTINCT CASE WHEN ${cond} THEN s.platform || '__' || COALESCE(s.model,'') END) m FROM sessions s LEFT JOIN model_pricing p ON p.platform=s.platform AND p.model=s.model`).get();
   assert.equal(row.t, 15); // seule m-1 : m-2 tarifee, m-3 avec reporte
   assert.equal(row.m, 1);
@@ -220,7 +222,7 @@ test('excludes empty rows from session counts while keeping their reported cost'
     { platform: 'opencode', agent: 'OpenCode', id: 'e-2', sourcePath: 'e-2', model: 'm', input: 0, cached: 0, output: 0, reasoning: 0, total: 0 },
     { platform: 'opencode', agent: 'OpenCode', id: 'e-3', sourcePath: 'e-3', model: 'm', input: 0, cached: 0, output: 0, reasoning: 0, total: 0, reportedCost: 0.5 },
   ]);
-  const nonempty = `(NOT (COALESCE(s.input_tokens,0)=0 AND COALESCE(s.cached_input_tokens,0)=0 AND COALESCE(s.output_tokens,0)=0 AND COALESCE(s.reasoning_tokens,0)=0 AND COALESCE(s.total_tokens,0)=0 AND COALESCE(s.reported_cost_usd,0)=0))`;
+  const nonempty = nonemptyRow;
   const row = db.prepare(`SELECT SUM(CASE WHEN ${nonempty} THEN 1 ELSE 0 END) sessions, SUM(COALESCE(NULLIF(s.reported_cost_usd,0),0)) cost FROM sessions s`).get();
   assert.equal(row.sessions, 2); // e-1 et e-3 (cout reporte), e-2 exclue
   assert.equal(row.cost, 0.5);
@@ -380,7 +382,7 @@ test('normalizes Codex rate limits to remaining percent with reset time', async 
   assert.deepEqual(normalizeLimits(payload), { status: 'connected', plan: 'plus', primary: { remaining: 75, resetsAt: '2026-05-22T14:16:34.000Z' }, secondary: { remaining: 82, resetsAt: '2026-05-26T20:20:37.000Z' } });
   assert.equal(normalizeLimits({}).status, 'empty');
   assert.equal(normalizeLimits({ rate_limit: { primary_window: null, secondary_window: null } }).status, 'empty');
-  assert.deepEqual(normalizeLimits({ plan_type: 'pro', rate_limit: { primary_window: { used_percent: 3, reset_at: 1779826837, limit_window_seconds: 604800 }, secondary_window: null } }), { status: 'connected', plan: 'pro', primary: null, secondary: { remaining: 97, resetsAt: '2026-05-26T20:20:37.000Z' } });
+  assert.deepEqual(normalizeLimits({ plan_type: 'pro', rate_limit: { primary_window: { used_percent: 3, reset_at: 1779826837, limit_window_seconds: 604800 }, secondary_window: null } }), { status: 'connected', plan: 'pro', primary: null, secondary: { remaining: 97, resetsAt: '2026-05-26T20:20:37.000Z', seconds: 604800 } });
   assert.deepEqual(normalizeLimits({ rate_limit: { primary_window: { used_percent: 10, reset_at: 1, limit_window_seconds: 604800 }, secondary_window: { used_percent: 20, reset_at: 1, limit_window_seconds: 18000 } } }).primary.remaining, 80);
   assert.deepEqual(normalizeLimits({ rate_limit: { primary_window: null, secondary_window: { used_percent: 40, reset_at: 1, window_minutes: 300 } } }).primary.remaining, 60);
   const directory = temp(), auth = path.join(directory, 'auth.json');
@@ -578,7 +580,7 @@ test('decodes multibyte characters split across read blocks', () => {
   const directory = temp(), root = path.join(directory, 'sessions');
   fs.mkdirSync(root, { recursive: true });
   const file = path.join(root, 'utf8.jsonl');
-  const padding = 'é'.repeat(70000);
+  const padding = 'é'.repeat(160000);
   const rows = [
     { timestamp: '2026-08-31T10:00:00Z', type: 'session_meta', payload: { session_id: 'utf8-1', timestamp: '2026-08-31T10:00:00Z', cwd: 'C:/travail-été', originator: 'Codex CLI', note: padding } },
     { timestamp: '2026-08-31T10:01:00Z', type: 'turn_context', payload: { model: 'gpt-été' } },
@@ -607,4 +609,279 @@ test('reports filesRead and filesReused across incremental runs', async () => {
   assert.equal(second.filesRead, 1);
   assert.equal(second.filesReused, 1);
   db.close(); fs.rmSync(directory, { recursive: true, force: true });
+});
+
+test('Codex keeps parent and child usage, even with embedded parent metadata and repeated snapshots', async (t) => {
+  const directory = temp(), root = path.join(directory, 'sessions'), archive = path.join(directory, 'archived_sessions');
+  fs.mkdirSync(root);
+  fs.mkdirSync(archive);
+  const oldHome = process.env.CODEX_HOME;
+  process.env.CODEX_HOME = directory;
+  const filename = path.join(directory, 'usage.sqlite');
+  let db = openDatabase(filename);
+  t.after(() => {
+    if (oldHome == null) delete process.env.CODEX_HOME; else process.env.CODEX_HOME = oldHome;
+    db.close();
+    fs.rmSync(directory, { recursive: true, force: true });
+  });
+  const rows = codexFixture('parent', 'gpt-test', 109);
+  rows[0].payload.id = 'parent';
+  rows[0].payload.originator = 'Codex Desktop';
+  const event = rows.pop();
+  event.payload.info.last_token_usage = event.payload.info.total_token_usage;
+  rows.pop();
+  const child = { ...rows[0], payload: { ...rows[0].payload, id: 'child', parent_thread_id: 'parent' } };
+  fs.writeFileSync(path.join(root, 'parent.jsonl'), [...rows, event, event].map(JSON.stringify).join('\n'));
+  fs.writeFileSync(path.join(archive, 'child.jsonl'), [child, ...rows, event].map(JSON.stringify).join('\n'));
+  const result = await collectCodexAsync(db);
+  assert.equal(result.sourceSessions, 1);
+  assert.equal(result.filesRead, 2);
+  assert.deepEqual(dumpCodex(db).map((row) => [row.id, row.agent, row.total_tokens, row.model_calls]), [
+    ['parent', 'Codex Desktop', 109, 1], ['parent~child', 'Codex · sous-agent', 109, 1],
+  ]);
+  db.close();
+  db = openDatabase(filename);
+  const reopened = await collectCodexAsync(db);
+  assert.equal(reopened.skipped, true);
+  assert.equal(reopened.filesRead, 0);
+  assert.equal(reopened.filesReused, 2);
+  fs.appendFileSync(path.join(root, 'parent.jsonl'), '\n' + JSON.stringify(codexUsage(120, 120)));
+  assert.equal((await collectCodexAsync(db)).filesRead, 1);
+  assert.equal(db.prepare('SELECT SUM(total_tokens) total FROM sessions').get().total, 229);
+  assert.equal((await collectCodexAsync(db, { root: path.join(directory, 'absent') })).status, 'not_connected');
+  assert.equal(dumpCodex(db).length, 2);
+});
+
+test('a resumed Codex history charges only the last new call, never the inherited total', () => {
+  const directory = temp(), file = path.join(directory, 'resume.jsonl');
+  const rows = codexFixture('continued', 'gpt-test', 5000000000);
+  rows[0].payload.history_base = { thread_id: 'earlier' };
+  rows.splice(2, 1);
+  rows[2].payload.info.last_token_usage = { input_tokens: 123, total_tokens: 123 };
+  rows.push(rows[2], codexUsage(5000000042, 5000000042));
+  fs.writeFileSync(file, rows.map(JSON.stringify).join('\n'));
+  const [parsed] = parseCodexSession(file);
+  assert.equal(parsed.total, 165);
+  assert.equal(parsed.modelCalls, 2);
+  fs.rmSync(directory, { recursive: true, force: true });
+});
+
+test('failed OpenCode projection preserves previous rows', async () => {
+  const directory = temp(), file = path.join(directory, 'bad.db'), db = openDatabase(':memory:');
+  importSessions(db, [{ id: 'opencode:previous', platform: 'opencode', agent: 'build', sourcePath: 'cached', input: 42 }]);
+  fs.writeFileSync(file, 'invalid database');
+  const result = await collectOpenCodeAsync(db, { file });
+  assert.equal(result.status, 'not_connected');
+  assert.equal(db.prepare('SELECT input_tokens FROM sessions').get().input_tokens, 42);
+  db.close();
+  fs.rmSync(directory, { recursive: true, force: true });
+});
+
+test('Codex does not report a null percentage as a full quota or duplicate the weekly window', () => {
+  const week = { used_percent: 36, limit_window_seconds: 604800 };
+  for (const primary_window of [week, { used_percent: null }]) {
+    const limits = normalizeLimits({ rate_limit: { primary_window, secondary_window: week } });
+    assert.equal(limits.primary, null);
+    assert.equal(limits.secondary.remaining, 64);
+  }
+  assert.equal(normalizeLimits({ rate_limit: { secondary_window: { used_percent: 13 } } }).secondary.remaining, 87);
+});
+
+test('old Codex usage survives a rebuild until the corresponding JSONL returns', async (t) => {
+  const directory = temp(), db = openDatabase(':memory:');
+  t.after(() => { db.close(); fs.rmSync(directory, { recursive: true, force: true }); });
+  const { root } = twoFileRoot(directory);
+  importSessions(db, [{ platform: 'codex', agent: 'Codex CLI', id: 'legacy:2026-01-01:10:model',
+    sourcePath: path.join(directory, 'elsewhere', 'returned.jsonl:2026-01-01:10:model'), input: 99, total: 99 }]);
+  const sum = () => db.prepare('SELECT SUM(input_tokens) n FROM sessions').get().n;
+  await collectCodexAsync(db, { root });
+  assert.equal(sum(), 249);
+  collectCodex(db, { root, isolated: true });
+  assert.equal(sum(), 249);
+  await collectCodexAsync(db, { root });
+  fs.writeFileSync(path.join(root, 'returned.jsonl'), codexFixture('legacy', 'model', 110).map(JSON.stringify).join('\n'));
+  await collectCodexAsync(db, { root });
+  assert.equal(sum(), 260);
+  assert.equal(dumpCodex(db).length, 3);
+});
+
+test('forecast uses the verified cycle on first launch, without changing the quota response', (t) => {
+  const db = openDatabase(':memory:');
+  t.after(() => db.close());
+  const limits = { status: 'connected', plan: 'prolite', fetchedAt: '2026-12-26T00:00:00.000Z',
+    primary: null, secondary: { remaining: 75, seconds: 604800, resetsAt: '2027-01-01T00:00:00.000Z' } };
+  const result = forecastLimits(db, limits);
+  assert.equal(result.primary, null);
+  const f = result.secondary.forecast;
+  assert.equal(f.exhaustsAt, '2026-12-29T00:00:00.000Z');
+  assert.equal(f.recent, false);
+  assert.equal(f.hourly * 24, 25);
+  assert.equal(f.sustainableHourly * 24, 12.5);
+  assert.equal(f.atReset, 0);
+  assert.equal(limits.secondary.forecast, undefined);
+});
+
+test('recent quota pace excludes other plans, resets, stale responses and cached duplicates', (t) => {
+  const db = openDatabase(':memory:');
+  t.after(() => db.close());
+  const sample = (hour, remaining, plan = 'pro', reset = '05') => ({
+    status: 'connected', plan, fetchedAt: '2026-12-26T0' + hour + ':00:00.000Z',
+    primary: { remaining, seconds: 18000, resetsAt: '2026-12-26T' + reset + ':00:00.000Z' }, secondary: null,
+  });
+  const a = sample(1, 80);
+  assert.equal(recordLimitsHistory(db, a), 1);
+  assert.equal(recordLimitsHistory(db, a), 0);
+  const current = sample(2, 70);
+  const f = forecastLimits(db, current).primary.forecast;
+  assert.equal(f.recent, true);
+  assert.equal(f.hourly, 10);
+  assert.equal(f.atReset, 40);
+  assert.equal(f.exhaustsAt, null);
+  assert.equal(forecastLimits(db, sample(2, 80)).primary.forecast.hourly, 0);
+  assert.equal(forecastLimits(db, sample(2, 90)).primary.forecast, undefined);
+  assert.equal(forecastLimits(db, sample(2, 70, 'plus')).primary.forecast.recent, false);
+  assert.equal(forecastLimits(db, sample(2, 70, 'pro', '06')).primary.forecast.recent, false);
+  assert.equal(forecastLimits(db, { ...current, status: 'network' }).primary.forecast, undefined);
+  assert.equal(forecastLimits(db, sample(5, 0)).primary.forecast, undefined);
+});
+
+test('forecast waits for a verified duration, enough time and a valid reset', (t) => {
+  const db = openDatabase(':memory:');
+  t.after(() => db.close());
+  const base = { remaining: 98, seconds: 18000, resetsAt: '2026-12-26T05:00:00Z' };
+  const predict = (primary, fetchedAt = '2026-12-26T01:00:00Z') =>
+    forecastLimits(db, { status: 'connected', primary, fetchedAt }).primary.forecast;
+  assert.equal(predict({ ...base, seconds: null }), undefined);
+  assert.equal(predict({ ...base, resetsAt: null }), undefined);
+  assert.equal(predict(base, '2026-12-26T00:03:00Z'), undefined);
+  assert.equal(predict({ ...base, remaining: 100 }).exhaustsAt, null);
+});
+
+test('Zstandard and plain Codex journals share one parser and replace older evidence exactly once', async (t) => {
+  const directory = temp(), db = openDatabase(':memory:'), previousHome = process.env.CODEX_HOME;
+  const root = path.join(directory, 'sessions'), archive = path.join(directory, 'archived_sessions');
+  fs.mkdirSync(root); fs.mkdirSync(archive);
+  process.env.CODEX_HOME = directory;
+  t.after(() => {
+    if (previousHome == null) delete process.env.CODEX_HOME;
+    else process.env.CODEX_HOME = previousHome;
+    db.close(); fs.rmSync(directory, { recursive: true, force: true });
+  });
+  const a = path.join(root, 'rollout-a.jsonl'), z = path.join(archive, 'rollout-a.jsonl.zst');
+  const b = path.join(root, 'rollout-b_abc.jsonl.zst');
+  const write = (file, id, n) => {
+    const rows = codexFixture(id, 'modele-é', n);
+    rows.splice(1, 0, { type: 'response_item', payload: '01234'.repeat(150000) });
+    const text = rows.map(JSON.stringify).join('\n');
+    fs.writeFileSync(file, file.endsWith('.zst') ? zlib.zstdCompressSync(text) : text);
+  };
+  write(z, 'a', 100);
+  write(b, 'b', 60);
+  importSessions(db, [{ platform: 'codex', agent: 'Codex CLI', id: 'legacy:1',
+    sourcePath: path.join(root,'rollout-a.jsonl:2026-08-31:10:provider/model'), total: 70, input: 70 }]);
+  const sum = () => db.prepare("SELECT SUM(total_tokens) n FROM sessions WHERE platform='codex'").get().n;
+  const first = await collectCodexAsync(db);
+  assert.equal(first.filesRead, 2);
+  assert.equal(sum(), 160);
+  assert.equal(db.prepare("SELECT model FROM sessions WHERE id='b~abc'").get().model, 'modele-é');
+  assert.equal((await collectCodexAsync(db)).filesReused, 2);
+  write(a, 'a', 110);
+  assert.equal((await collectCodexAsync(db)).filesRead, 1);
+  assert.equal(sum(), 170);
+  fs.unlinkSync(a);
+  assert.equal((await collectCodexAsync(db)).filesRead, 1);
+  assert.equal(sum(), 160);
+  write(z, 'a', 230);
+  await collectCodexAsync(db);
+  assert.equal(sum(), 290);
+  assert.equal(collectCodex(db).imported, 2);
+  assert.equal(sum(), 290);
+  fs.writeFileSync(z, 'invalid');
+  const failed = await collectCodexAsync(db);
+  assert.equal(failed.status, 'not_connected');
+  assert.ok(failed.error);
+  assert.equal(sum(), 290);
+  write(z, 'a', 240);
+  await collectCodexAsync(db);
+  assert.equal(sum(), 300);
+});
+
+test('compressed journal keeps Paris dates across a change of month and a split line', async (t) => {
+  const directory = temp(), db = openDatabase(':memory:');
+  t.after(() => { db.close(); fs.rmSync(directory, { recursive: true, force: true }); });
+  const data = codexFixture('months', 'gpt-test', 120);
+  data.at(-1).timestamp = '2026-08-31T21:59:00Z';
+  data.push({ ...codexUsage(350, 350), timestamp: '2026-08-31T22:00:00Z' });
+  fs.writeFileSync(path.join(directory, 'month.jsonl.zst'), zlib.zstdCompressSync(data.map(JSON.stringify).join('\n')));
+  const result = await collectCodexAsync(db, { root: directory });
+  assert.equal(result.imported, 2);
+  const rows = db.prepare('SELECT id,total_tokens FROM sessions ORDER BY started_at').all();
+  assert.match(rows[0].id, /2026-08-31/);
+  assert.match(rows[1].id, /2026-09-01/);
+  assert.deepEqual(rows.map((row) => row.total_tokens), [120,230]);
+});
+
+test('Codex removes only the inherited call across journals, recomputes dates and survives a restart', async (t) => {
+  const directory = temp(), root = path.join(directory, 'sessions'), file = path.join(directory, 'usage.sqlite');
+  fs.mkdirSync(root);
+  let db = openDatabase(file);
+  t.after(() => { db.close(); fs.rmSync(directory, { recursive: true, force: true }); });
+  const original = path.join(root, 'z-original.jsonl.zst'), resumed = path.join(root, 'a-resume_fork.jsonl');
+  const stamp = (minute) => `2026-09-10T10:0${minute}:00.000Z`;
+  const meta = (id, fork) => ({ type: 'session_meta', timestamp: stamp(0), payload: {
+    id, session_id: 'main', ...(fork ? { history_base: { thread_id: id } } : {}),
+  } });
+  const event = (minute, cumulative, last) => ({
+    type: 'event_msg', timestamp: stamp(minute), payload: { info: {
+      total_token_usage: { total_tokens: cumulative, input_tokens: cumulative, cached_input_tokens: 20 },
+      last_token_usage: { total_tokens: last, input_tokens: last, cached_input_tokens: 20 },
+    } },
+  });
+  const writeOriginal = () => fs.writeFileSync(original, zlib.zstdCompressSync(
+    [meta('main', false), event(1, 60, 60), event(2, 100, 40)].map(JSON.stringify).join('\n')));
+  const sums = () => db.prepare('SELECT SUM(total_tokens), SUM(model_calls), SUM(cached_input_tokens) FROM sessions').get();
+  const totals = () => Object.values(sums());
+  writeOriginal();
+  fs.writeFileSync(resumed, [meta('main', true), event(3, 100, 40), event(4, 140, 40)].map(JSON.stringify).join('\n'));
+  assert.equal((await collectCodexAsync(db, { root })).replays, 1);
+  assert.deepEqual(totals(), [140, 3, 20]);
+  assert.equal(db.prepare("SELECT started_at FROM sessions WHERE id='main~fork'").get().started_at, stamp(4));
+  db.close();
+  db = openDatabase(file);
+  assert.equal((await collectCodexAsync(db, { root })).filesReused, 2);
+  fs.appendFileSync(resumed, '\n' + JSON.stringify(event(5, 180, 40)));
+  assert.equal((await collectCodexAsync(db, { root })).filesRead, 1);
+  assert.deepEqual(totals(), [180, 4, 20]);
+  fs.unlinkSync(original);
+  await collectCodexAsync(db, { root });
+  assert.deepEqual(totals(), [120, 3, 20]);
+  writeOriginal();
+  await collectCodexAsync(db, { root });
+  assert.deepEqual(totals(), [180, 4, 20]);
+  collectCodex(db, { root });
+  assert.deepEqual(totals(), [180, 4, 20]);
+});
+
+test('a replay-only fork contributes nothing and equal counters on another thread still count', async (t) => {
+  const directory = temp(), db = openDatabase(':memory:');
+  t.after(() => { db.close(); fs.rmSync(directory, { recursive: true, force: true }); });
+  const write = (name, id, stamp, resume, last = 35) => {
+    const rows = codexFixture('main', 'model', 100);
+    rows[0].payload.id = id;
+    if (resume) {
+      rows[0].payload.history_base = { thread_id: id };
+      rows.splice(2, 1);
+    }
+    rows.at(-1).payload.info.last_token_usage = { total_tokens: last, input_tokens: last };
+    rows.at(-1).timestamp = stamp;
+    fs.writeFileSync(path.join(directory, name + '.jsonl'), rows.map(JSON.stringify).join('\n'));
+  };
+  write('base', 'main', '2026-08-31T10:01:00Z', false);
+  write('resume_duplicate', 'main', '2026-08-31T10:04:00Z', true);
+  write('resume_child', 'child', '2026-08-31T10:05:00Z', true);
+  write('resume_new', 'main', '2026-08-31T10:06:00Z', true, 36);
+  const result = await collectCodexAsync(db, { root: directory });
+  assert.equal(result.replays, 1);
+  assert.equal(result.imported, 3);
+  assert.equal(db.prepare('SELECT SUM(total_tokens) n FROM sessions').get().n, 171);
 });

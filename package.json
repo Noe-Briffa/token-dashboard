@@ -1,12 +1,13 @@
 {
   "name": "ai-usage-monitor",
-  "version": "0.1.11",
+  "version": "0.1.15",
   "description": "Dashboard local de suivi des usages Codex et OpenCode",
   "author": "Noe Briffa",
   "private": true,
   "type": "module",
   "main": "electron/main.js",
   "scripts": {
+    "version": "node scripts/sync-version.cjs",
     "start": "node src/server.js",
     "start:open": "node src/server.js --open",
     "desktop": "electron electron/main.js",
@@ -47,11 +48,16 @@
     }
   },
   "engines": {
-    "node": ">=22.5"
+    "node": "^22.13.0 || >=23.5.0"
   },
   "devDependencies": {
-    "@tauri-apps/cli": "^2.11.5",
-    "electron": "^38.0.0",
-    "electron-builder": "^26.0.0"
+    "@tauri-apps/cli": "^2.13.1",
+    "electron": "^45.8.2",
+    "electron-builder": "^26.18.0"
+  },
+  "overrides": {
+    "tar": "^8.2.1",
+    "semver@7": "^7.8.6",
+    "minimatch@>=7": "^11.0.27"
   }
 }
