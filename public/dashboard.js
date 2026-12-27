@@ -174,6 +174,12 @@ export function forecastLabel(item, compact=false, expanded=false) {
   const sample=f.recent ? `${f.samples} relevés sur `+(weekly?`${Math.round(f.hours)} h`:`${Math.round(f.hours*60)} min`) : 'Depuis la dernière recharge';
   const pace=item.pace;
   const comparison=pace?` · ${pct(pace.used)} utilisés pour ${pct(pace.elapsed)} du cycle écoulé`:'';
+  const schedule=f.schedule;
+  const span=pair=>pair.map(h=>h+' h').join(' à ');
+  const quiet=schedule && [
+    schedule.weekday && 'en semaine de '+span(schedule.weekday),
+    schedule.weekend && 'le week-end de '+span(schedule.weekend),
+  ].filter(Boolean).join(', ');
   return `<div class="q-outlook">
     ${result}
     <dl class="q-rates">
@@ -183,6 +189,7 @@ export function forecastLabel(item, compact=false, expanded=false) {
     <details class="q-confidence" ${expanded?'open':''}>
       <summary>Confiance ${f.confidence}</summary>
       <p>${sample}${f.personalized?' · Horaires habituels':''}${comparison}</p>
+      ${schedule?`<p>Profil sur ${schedule.days} jours d’activité Codex, heure de Paris.${quiet?' Heures creuses '+quiet+'.':''}</p>`:''}
     </details>
   </div>`;
 }

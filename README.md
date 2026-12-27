@@ -50,7 +50,9 @@ Un clic gauche sur les trois barres bleues près de l’heure ouvre le volet des
 
 Dans Réglages, tu peux choisir le thème, la couleur (bleu, orange ou violet), le format au lancement, le démarrage discret avec Windows et un raccourci global. Les notifications de seuil et de risque d’épuisement sont facultatives. Pour recevoir les alertes quand la fenêtre est masquée, active aussi le suivi en arrière-plan.
 
-La fermeture masque la fenêtre et garde le serveur local en mémoire. La collecte périodique des journaux est suspendue hors des onglets d’analyse de l’activité. Si le suivi des quotas est activé, une demande reste possible toutes les cinq minutes en arrière-plan. Utilise Quitter pour arrêter l’application et le serveur.
+Depuis la 0.4.3, le bandeau Windows utilise Win32. Le mode bandeau seul démarre sans WebView2. Ouvrir le volet, le mini-widget ou l’analyse charge WebView2 à la demande. Dix secondes après le masquage de la fenêtre, l’application la libère si aucun tarif modifié ne reste à enregistrer et si la collecte et les mises à jour sont terminées.
+
+Le serveur local reste en mémoire. La collecte périodique des journaux est suspendue hors des onglets d’analyse de l’activité. Quand le bandeau ou le suivi est actif, le serveur partage les relevés de quota entre les écrans. Utilise Quitter pour arrêter l’application et le serveur.
 
 Pour générer l'installateur :
 
@@ -64,9 +66,9 @@ Le serveur classique utilise le serveur HTTP et SQLite intégrés à Node. Tauri
 
 ### Mettre à jour l'application installée
 
-À partir de la 0.3.0, l’application Tauri vérifie les mises à jour au lancement puis toutes les six heures. Réglages permet une vérification manuelle et propose l’installation automatique au démarrage discret de Windows. Cette option est désactivée par défaut. La version 0.2.3 nécessite une première mise à jour manuelle.
+L’application vérifie les mises à jour au chargement de l’interface WebView2, puis toutes les six heures tant qu’elle reste chargée. Réglages permet une vérification manuelle et propose l’installation automatique au démarrage discret de Windows, même sans ouvrir le tableau de bord. Cette option est désactivée par défaut.
 
-La version Tauri ne se met pas encore à jour automatiquement.
+Pour une installation manuelle, nécessaire depuis la version 0.2.3, suis ces étapes.
 
 1. Ferme l'application.
 2. Télécharge le dernier installateur `.exe` depuis [GitHub Releases](https://github.com/Noe-Briffa/token-dashboard/releases/latest).
@@ -107,7 +109,9 @@ Consulte [l’audit initial](docs/audit-0.3.0.md) et [les règles de prévision 
 - Les limites Codex affichent les fenêtres disponibles. Le cache expire après cinq minutes au maximum ou à la recharge. Le bouton « Actualiser » force une nouvelle demande. Les relevés restent sur la machine pendant douze mois glissants. Les anciennes périodes déjà supprimées restent vides.
 - Le graphique conserve les prix au-dessus de toutes les colonnes actives. Fais-le défiler horizontalement pour lire les périodes plus anciennes. Les pastilles des infobulles reprennent les couleurs de la légende.
 - Un écart de 10 % du quota d’avance signifie que tu as déjà consommé 40 % du quota alors que 30 % du cycle se sont écoulés, par exemple. Le segment rouge mesure la consommation excédentaire, le vert la réserve supplémentaire.
-- La projection compare le rythme mesuré au rythme permettant de tenir jusqu’au renouvellement. Pour les sept jours, elle tient compte des horaires observés et des écarts passés. La vue Quotas compare le solde prévu la veille au solde observé. Les alertes de pic sont facultatives. Pour les recevoir fenêtre masquée, active aussi le suivi en arrière-plan.
+- La projection compare le rythme mesuré au rythme permettant de tenir jusqu’au renouvellement. Depuis la 0.5.0, les relevés de quota indiquent combien tu consommes et l’activité Codex locale aide à prévoir à quelles heures. La projection distingue semaine et week-end, en heure de Paris. Déplie « Confiance » pour voir les heures creuses repérées. Une activité réduite reste possible à ces heures.
+- Le profil utilise les 42 derniers jours, hors journée en cours. Chaque heure active compte une fois, même avec plusieurs sous-agents. Il faut au moins sept jours actifs, 24 heures distinctes et une activité récente dans les sept derniers jours. Sinon, la projection repose sur les seuls relevés de quota. Sur la fenêtre courte, le rythme mesuré reste prioritaire pendant les 30 premières minutes.
+- La vue Quotas compare le solde prévu la veille au solde observé. Les alertes de pic sont facultatives. Pour les recevoir fenêtre masquée, active aussi le suivi en arrière-plan.
 - Quand le panneau des conversations est ouvert, le serveur lit les titres et les surnoms disponibles dans la base locale Codex en lecture seule. Les libellés restent hors de la base du dashboard. En leur absence, l’identifiant permet de retrouver la conversation.
 
 ## Calcul des coûts

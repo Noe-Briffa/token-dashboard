@@ -1,5 +1,5 @@
 import { historyStart } from './quota-quality.js';
-import { quotaPlan } from './quota-plan.js';
+import { activityProfile, quotaPlan, shortForecast } from './quota-plan.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
@@ -803,13 +803,18 @@ export function forecastLimits(db, limits) {
       : f.samples >= 8 && density >= 2 && f.hours >= (item.seconds > 86400 ? 12 : 0.75) ? 'élevée' : 'moyenne';
   }
   const week = result.secondary;
+  const profile = Number.isFinite(now) && (week?.pace || result.primary?.forecast)
+    ? activityProfile(db,now) : null;
+  if (profile && result.primary?.forecast && result.primary.seconds<=86400) {
+    result.primary.forecast=shortForecast(result.primary,now,profile);
+  }
   if (week?.pace && week.seconds <= 8 * 86400) {
     const rows = db.prepare(`SELECT taken_at t, secondary_reset AS reset, secondary_remaining remaining,
       predicted_24h predicted, raw_spend_24h raw
       FROM limits_history WHERE plan IS ? AND taken_at >= ? AND taken_at < ? AND secondary_reset IS NOT NULL
       AND secondary_remaining IS NOT NULL ORDER BY taken_at`).all(limits.plan ?? null,
         new Date(now-42*86400000).toISOString(), limits.fetchedAt);
-    const { forecast, ...plan } = quotaPlan(rows, week, now);
+    const { forecast, ...plan } = quotaPlan(rows, week, now, profile);
     week.plan = plan;
     if (forecast) week.forecast = forecast;
   }
