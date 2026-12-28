@@ -53,6 +53,6 @@ test('local dashboard isolates requests and serves the lightweight home view', a
     assert.deepEqual((await history(90)).points.map(p=>p.s),[85]);
     const yearly=await history(365);
     assert.deepEqual(yearly.points.map(p=>p.s),[45,85]);
-    assert.deepEqual(yearly.cycles,[{end:date(99),last:date(100,4),remaining:45}]);
+    assert.deepEqual(yearly.cycles,[{end:date(99),last:date(100,4),remaining:45,activity:'unknown'}]);
   } finally {db.close();}
 });

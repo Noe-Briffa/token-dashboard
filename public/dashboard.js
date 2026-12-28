@@ -218,15 +218,15 @@ function projectionReview(plan) {
   </section>`;
 }
 
-function nearReset({end,last,remaining}) {
-  const gap=Date.parse(end)-Date.parse(last);
-  return gap>0 && gap<=6*3600000 && Number.isFinite(remaining) && remaining>=0 && remaining<=100;
+function retained({end,last,remaining,activity}) {
+  return activity==='idle' && Date.parse(end)>Date.parse(last) &&
+    Number.isFinite(remaining) && remaining>=0 && remaining<=100;
 }
 
 export function unusedQuota(cycles) {
   let total=0, count=0;
   for (const cycle of cycles) {
-    if (!nearReset(cycle)) continue;
+    if (!retained(cycle)) continue;
     total+=cycle.remaining;
     count++;
   }
@@ -243,7 +243,7 @@ function cycleHistory(cycles, expanded, reports=[]) {
     <span>${stamp(c.end)}</span>
     <meter min="0" max="100" value="${c.remaining}" aria-label="Solde observé"></meter>
     <b>${pct(c.remaining)}</b>
-    <small>${reading(c)}${nearReset(c)?' · Inclus dans le calcul':''}</small>
+    <small>${reading(c)} · ${retained(c)?'Inclus dans le calcul':c.activity==='active'?'Exclu, activité après le relevé':'Exclu, historique incomplet'}</small>
   </div>`;
   return `<section class="cycles"><h2>${glyphSvg('cycle')}Cycles précédents</h2>
     ${count ? `<div class="q-unused">
@@ -251,8 +251,8 @@ function cycleHistory(cycles, expanded, reports=[]) {
       <div><b>Quota inutilisé estimé</b>
         <small>${count===1?'1 cycle retenu':'Moyenne de '+count+' cycles'} sur ${cycles.length} · 12 derniers mois</small>
       </div>
-      <small>Dernier solde dans les 6 h avant recharge. L’usage entre ce relevé et la recharge peut réduire ce chiffre.</small>
-    </div>` : cycles.length ? '<p>Estimation en attente d’un relevé dans les 6 h avant recharge.</p>' : ''}
+      <small>Aucune activité Codex détectée sur ce PC entre le dernier relevé et la recharge, quelle que soit la durée.</small>
+    </div>` : cycles.length ? '<p>Aucun cycle avec un solde final suffisamment fiable.</p>' : ''}
     ${cycles.length?'<p>Dernier solde relevé avant chaque recharge</p>':''}
     ${cycles.slice(0,4).map(row).join('') || '<p>Le premier cycle apparaîtra après la recharge.</p>'}
     ${cycles.length>4?`<details ${expanded?'open':''}><summary>Cycles plus anciens (${cycles.length-4})</summary>${cycles.slice(4).map(row).join('')}</details>`:''}

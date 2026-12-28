@@ -1,5 +1,6 @@
 import test from 'node:test';
 import { unusedQuota } from '../public/dashboard.js';
+import { cycleActivity } from '../src/quota-quality.js';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -8,14 +9,34 @@ import { DatabaseSync } from 'node:sqlite';
 import { openDatabase, importSessions, forecastLimits, recordLimitsHistory } from '../src/collector.js';
 import { availableQuota, forecastLabel, todayCard, quotaBuckets, quotaWarnings, tokenParts, paceLabel, barAnnotation, quotaTrack } from '../public/dashboard.js';
 
-test('unused quota includes zero and ignores stale, missing and post-reset observations', ()=>{
+test('unused quota includes zero and ignores active, missing and post-reset observations', ()=>{
   const end='2026-03-29T04:00:00Z';
-  const cycle=(last,remaining)=>({end,last,remaining});
-  const excluded=[cycle('2026-03-28T21:59:59Z',90),cycle(end,50),cycle('invalid',50),
+  const cycle=(last,remaining,activity='idle')=>({end,last,remaining,activity});
+  const excluded=[cycle('2026-03-29T03:59:59Z',90,'active'),cycle(end,50),cycle('invalid',50),
+    cycle('2026-03-29T03:59:59Z',90,'unknown'),
     cycle('2026-03-29T03:00:00Z',null),cycle('2026-03-29T04:01:00Z',100)];
   assert.deepEqual(unusedQuota(excluded),{count:0,average:null});
-  assert.deepEqual(unusedQuota([...excluded,cycle('2026-03-28T22:00:00Z',0),
+  assert.deepEqual(unusedQuota([...excluded,cycle('2026-03-28T12:00:00Z',0),
     cycle('2026-03-29T03:59:00Z',25)]),{count:2,average:12.5});
+});
+
+test('cycle activity checks both call boundaries, ignores other providers and flags gaps', ()=>{
+  const db=new DatabaseSync(':memory:');
+  db.exec('CREATE TABLE sessions(platform,started_at,ended_at,model_calls,total_tokens)');
+  const add=(a,b,p='codex')=>db.prepare('INSERT INTO sessions VALUES(?,?,?,1,1)').run(p,a,b);
+  const cycles=[{last:'2026-03-28T20:00:00Z',end:'2026-03-29T07:00:00Z',remaining:31}];
+  const status=()=>cycleActivity(db,cycles)[0].activity;
+  add(cycles[0].last,cycles[0].last);
+  assert.equal(status(),'unknown');
+  add(cycles[0].end,cycles[0].end);
+  add('2026-03-29T02:00:00Z','2026-03-29T02:10:00Z','opencode');
+  assert.equal(status(),'idle');
+  assert.equal(cycleActivity(db,cycles,true)[0].activity,'unknown');
+  add(cycles[0].last,cycles[0].end);
+  assert.equal(status(),'unknown');
+  add(cycles[0].last,'2026-03-29T06:59:59Z');
+  assert.equal(status(),'active');
+  db.close();
 });
 
 test('quota overview keeps forecasts and recharge visible without expanding confidence', ()=>{

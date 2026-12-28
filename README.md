@@ -54,7 +54,9 @@ Depuis la 0.4.3, le bandeau Windows utilise Win32. Le mode bandeau seul démarre
 
 Le serveur local reste en mémoire. La collecte des statistiques de tokens est suspendue hors des onglets d’analyse de l’activité. Quand le bandeau ou le suivi est actif, le serveur partage les relevés de quota entre les écrans. Utilise Quitter pour arrêter l’application et le serveur.
 
-### Historique du solde en 0.5.2
+### Historique du solde
+
+Depuis la 0.5.3, **Cycles précédents** estime le quota inutilisé à partir du dernier solde observé avant chaque recharge. La moyenne retient les cycles dont l’historique local couvre l’intervalle sans activité Codex détectée, même après plus de six heures. Chaque exclusion est expliquée. Une utilisation depuis un autre appareil peut échapper à ce calcul.
 
 Au premier relevé connecté, un processus temporaire parcourt les journaux Codex locaux et leurs archives Zstandard, des plus récents aux plus anciens. Cette première lecture peut prendre plusieurs minutes. Les synchronisations suivantes ignorent les fichiers inchangés et reprennent les journaux en cours au dernier saut de ligne traité. Elles se déclenchent lors des nouveaux relevés connectés, au plus une fois toutes les cinq minutes.
 

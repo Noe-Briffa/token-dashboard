@@ -1,4 +1,4 @@
-import { historyStart } from './quota-quality.js';
+import { cycleActivity, historyStart } from './quota-quality.js';
 import http from 'node:http';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -557,7 +557,10 @@ const server = http.createServer(async (req, res) => {
         if (!previous || Date.parse(previous.end)-Date.parse(cycle.end)>120000) distinct.push(cycle);
         else if (cycle.last>previous.last) Object.assign(previous,cycle);
       }
-      return sendJson(res, { points, cycles:distinct, periods:remotePlan===plan?periods:[],
+      const incomplete=importErrors || refreshState.error || sourceState.codex?.error ||
+        (refreshState.finishedAt && sourceState.codex?.status==='not_connected');
+      const checked=cycleActivity(db,distinct,Boolean(incomplete));
+      return sendJson(res, { points, cycles:checked, periods:remotePlan===plan?periods:[],
         syncing:Boolean(importing||remote),importErrors,importedAt });
     }
     if (url.pathname === '/api/version') return sendJson(res, { stamp: Math.max(...['index.html', 'app.js', 'dashboard.js', 'style.css'].map((f) => fs.statSync(path.join(publicDir, f)).mtimeMs)), commit: localCommit, activityVersion: ACTIVITY_VERSION });

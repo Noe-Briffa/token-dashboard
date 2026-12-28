@@ -1,6 +1,33 @@
 const hour = 3600000;
 const day = 24 * hour;
 
+// Les lignes Codex regroupent des appels. Les deux bornes sont observées,
+// mais une ligne qui traverse tout l'intervalle ne prouve pas une activité dedans.
+export function cycleActivity(db, cycles, incomplete=false) {
+  const activity=db.prepare(`SELECT started_at, ended_at FROM sessions
+    WHERE platform='codex' AND (model_calls>0 OR total_tokens>0)`);
+  const result=cycles.map(c=>({...c,activity:'unknown'}));
+  if (!cycles.length) return result;
+  const uncertain=new Set();
+  let first, lastSeen;
+  for (const {started_at:start,ended_at:end} of activity.iterate()) {
+    if (!start || !end || end<start) { incomplete=true; continue; }
+    if (!first || start<first) first=start;
+    if (!lastSeen || end>lastSeen) lastSeen=end;
+    for (const c of result) {
+      if (end<=c.last || start>=c.end || c.activity==='active') continue;
+      if (start>c.last || end<c.end) c.activity='active';
+      else uncertain.add(c);
+    }
+  }
+  for (const c of result) {
+    if (!incomplete && first<=c.last && lastSeen>=c.end && !uncertain.has(c) && c.activity!=='active') {
+      c.activity='idle';
+    }
+  }
+  return result;
+}
+
 export function historyStart(now) {
   const cutoff = new Date(now);
   const month = cutoff.getUTCMonth();
