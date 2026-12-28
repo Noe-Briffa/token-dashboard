@@ -561,6 +561,16 @@ body[data-view="analysis"] #compact { display:none; }
 #limits .plot { margin-right:46px; }
 #limits .plot button i { width:80%; border-radius:3px 3px 0 0; }
 #limits .plot .gap i { width:100%; border-radius:0; background:repeating-linear-gradient(130deg,var(--surface-muted) 0px 1px,transparent 1px 5px); }
+.q-balance { display:flex; flex-wrap:wrap; align-items:baseline; gap:4px 16px; margin:0 0 25px; font-size:13px; }
+.q-balance strong { color:var(--ink); font-size:28px; font-weight:600; letter-spacing:-.7px; }
+.q-balance span:last-child { margin-left:auto; }
+.q-legend { display:flex; align-items:baseline; gap:18px; flex-wrap:wrap; }
+.q-renewal { margin-top:8px; }
+.q-renewal::before,.plot .renewal::before { content:""; display:inline-block; width:6px; height:6px; border-radius:50%; background:var(--accent); }
+.q-renewal::before { margin-right:6px; vertical-align:middle; }
+.plot .renewal { position:relative; }
+.plot .renewal::before { position:absolute; top:-10px; left:50%; transform:translateX(-50%); }
+.q-reports { border-top:1px solid var(--line); margin-top:16px; padding-top:14px; font-size:13px; }
 #limits .plot button:focus-visible { outline-offset:0; }
 #limits .q-axis { margin:10px 46px 0 0; display:grid; grid-template-columns:repeat(4,1fr) 0; gap:0; }
 #limits .q-axis span { width:max-content; transform:translateX(-50%); }

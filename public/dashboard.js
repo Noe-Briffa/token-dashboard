@@ -11,7 +11,14 @@ export function quotaBuckets(points, key, now, days, count) {
     if (time >= bin.time) {
       bin.time = time;
       bin.value = Math.max(0, Math.min(100, value));
+      bin.reset = Date.parse(point[key+'r']);
     }
+  }
+  let prev;
+  for (const bin of bins) {
+    if (bin.value===null) continue;
+    if (prev && bin.reset>prev.reset+60000 && bin.value>prev.value) bin.renewal=true;
+    prev=bin;
   }
   return bins;
 }
@@ -211,7 +218,7 @@ function projectionReview(plan) {
   </section>`;
 }
 
-function cycleHistory(cycles, expanded) {
+function cycleHistory(cycles, expanded, reports=[]) {
   if (!cycles) return '';
   const stamp=t=>new Date(t).toLocaleString('fr-FR',{day:'numeric',month:'short',year:'numeric',hour:'2-digit',minute:'2-digit'});
   const reading=c=>new Date(c.end).toDateString()===new Date(c.last).toDateString()
@@ -226,6 +233,8 @@ function cycleHistory(cycles, expanded) {
     ${cycles.length?'<p>Dernier solde relevé avant chaque recharge</p>':''}
     ${cycles.slice(0,4).map(row).join('') || '<p>Le premier cycle apparaîtra après la recharge.</p>'}
     ${cycles.length>4?`<details ${expanded?'open':''}><summary>Cycles plus anciens (${cycles.length-4})</summary>${cycles.slice(4).map(row).join('')}</details>`:''}
+    ${reports.length?`<div class="q-reports"><b>Consommation signalée par Codex · 7 j</b>
+      ${reports.map(p=>`<p>${dateTime(p.start)} à ${dateTime(p.end)} · ${pct(p.used)} utilisés${p.approximate?' (estimation)':''}${p.partial?' · période incomplète':''}</p>`).join('')}</div>`:''}
   </section>`;
 }
 
@@ -282,19 +291,20 @@ function historySpan(now,days) {
   return now-start.getTime();
 }
 
-function chart(history, limits, which, days, compact, failed) {
+export function chart(history, limits, which, days, compact, failed, sync={}) {
   const key = which ? 's' : 'p', current = limits[which ? 'secondary' : 'primary'];
   const points = [...history];
-  if (current && limits.fetchedAt) points.push({ t:limits.fetchedAt, [key]:current.remaining });
+  if (current && limits.fetchedAt) points.push({ t:limits.fetchedAt, [key]:current.remaining, [key+'r']:current.resetsAt });
   const now = Date.now(), bins = quotaBuckets(points,key,now,days,compact?42:60);
   const measured = bins.filter(b=>b.value!==null);
+  if (sync.syncing && !failed && measured.length<2) return '<div class="q-empty">Import de l’historique Codex…</div>';
   if (failed || measured.length < (days>30?1:2)) {
     const note = failed ? 'Historique indisponible. Réessaie dans un instant.' : measured.length ? 'Premier relevé disponible. Le graphique apparaîtra au prochain intervalle.' : 'Aucun relevé sur cette période.';
     return `<div class="q-empty">${note}</div>`;
   }
-  const bars = bins.map(({time,value},i)=>{
-    const label = dateTime(time)+' · '+(value===null?'Aucun relevé':pct(value)+' restants');
-    return `<button tabindex="${i===bins.length-1?0:-1}" aria-label="${label}" class="${value===null?'gap':''}"><i style="height:${value===null?100:Math.max(value,.7)}%"></i></button>`;
+  const bars = bins.map(({time,value,renewal},i)=>{
+    const label = dateTime(time)+' · '+(value===null?'Aucun relevé':pct(value)+' restants')+(renewal?' · Nouvelle période':'');
+    return `<button tabindex="${i===bins.length-1?0:-1}" aria-label="${label}" class="${value===null?'gap':renewal?'renewal':''}"><i style="height:${value===null?100:Math.max(value,.7)}%"></i></button>`;
   }).join('');
   const axis = compact?'':[100,50,0].map((n,i)=>`<span class="tick" style="top:${i*50}%">${n} %</span>`).join('');
   const stamp = days===1 ? clock : t => new Date(t).toLocaleDateString('fr-FR',{day:'numeric',month:'short'});
@@ -303,11 +313,15 @@ function chart(history, limits, which, days, compact, failed) {
   const xLabels=compact?`<span>${days===1?'Il y a 24 h':'Il y a '+days+' j'}</span><span>${mid}</span><span>${stamp(now)}</span>`
     :[0,1,2,3,4].map(i=>`<span>${i===4?'Maintenant':stamp(start+(now-start)*i/4)}</span>`).join('');
   const gaps=measured.length<bins.length;
+  const last=measured.at(-1);
+  const status=sync.syncing?'Synchronisation en cours…':sync.importErrors?'Import partiel':sync.importedAt?'Synchronisé le '+dateTime(sync.importedAt):'';
   return `<div class="q-chart">
+    ${compact?'':`<div class="q-balance"><div><strong>${pct(last.value)}</strong> restants</div>
+      <span>Dernier relevé le ${dateTime(last.time)}</span><span>${status}</span></div>`}
     <div class="plot" role="group" aria-label="Quota restant, navigation avec les flèches">${axis}${bars}</div>
     <div class="q-axis">${xLabels}</div>
     <div class="readout" ${compact?'aria-live="polite"':'aria-hidden="true"'}>${compact?(gaps?'Hachures · aucun relevé':'Survole une barre pour voir le relevé'):''}</div>
-    ${gaps&&!compact?'<span class="q-gaps">Sans relevé</span>':''}
+    ${compact?'':`<div class="q-legend">${gaps?'<span class="q-gaps">Sans relevé</span>':''}${bins.some(b=>b.renewal)?'<span class="q-renewal">Nouvelle période</span>':''}</div>`}
   </div>`;
 }
 
@@ -318,7 +332,7 @@ export function createDashboard({ onTab, onTheme }) {
   let mode = 'hidden', tab = 'today', which = 1, days = 7;
   let limits = {status:'loading'}, history = [], historyError = false, previous, prefs = {};
   const alertState = {};
-  let cycles, historyKey, historyRequest = 0;
+  let cycles, historyKey, historyRequest = 0, sync={}, syncTimer;
   const historyDays = () => mode==='analysis' && days>30 ? days : 30;
   const cacheKey = () => JSON.stringify([limits.plan,historyDays()]);
   let lastCheck = 0, pending, started = false;
@@ -388,9 +402,9 @@ export function createDashboard({ onTab, onTheme }) {
             <div class="segments" role="group" aria-label="Période de l’historique">${shortcuts.join('')}</div>
             <select id="q-period" aria-label="Période de l’historique">${options.join('')}</select>
           </div>
-          ${loaded||historyError?chart(history,limits,which,days,false,historyError):'<div class="q-empty">Chargement…</div>'}
+          ${loaded||historyError?chart(history,limits,which,days,false,historyError,sync):'<div class="q-empty">Chargement…</div>'}
         </section>
-        ${which?`<div class="q-extra">${valid?projectionReview(selected?.plan):''}${loaded?cycleHistory(cycles??selected?.plan?.cycles,expanded):''}</div>`:''}`;
+        ${which?`<div class="q-extra">${valid?projectionReview(selected?.plan):''}${loaded?cycleHistory(cycles??selected?.plan?.cycles,expanded,sync.periods):''}</div>`:''}`;
       target.querySelector('.q-plan').textContent=limits.plan||'';
     }
     if (oldIndex>=0) {
@@ -419,7 +433,12 @@ export function createDashboard({ onTab, onTheme }) {
       history=data.points;
       cycles=data.cycles;
       historyKey=key;
-      lastHistory=Date.now();
+      sync=data;
+      lastHistory=data.syncing?0:Date.now();
+      clearTimeout(syncTimer);
+      if(data.syncing) syncTimer=setTimeout(()=>{
+        if(mode==='side'||(mode==='analysis'&&tab==='quotas')) readHistory().then(renderLimits);
+      },4000);
       historyError=false;
     } catch {if (request===historyRequest) historyError=true;}
   }

@@ -3,7 +3,8 @@ import http from 'node:http';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, execFile } from 'node:child_process';
+import { planPeriods } from './collector.js';
 import { fileURLToPath } from 'node:url';
 import { collectCodexLimits, collectCodexAsync, collectOpenCodeAsync, collectOpenCodeSkillsAsync, defaultCodexRoot, forecastLimits, openDatabase, recordLimitsHistory } from './collector.js';
 import { openCodexState, projectResolver } from './projects.js';
@@ -470,10 +471,34 @@ async function readBody(req) {
 
 // Les fenêtres Tauri partagent un serveur. Une seule lecture et une seule projection par relevé.
 let pendingLimits, lastSample, projection, monitor;
+let importing, importStart=0, importedAt=0, importErrors=0, remote, remotePlan, remoteAt=0, periods=[];
+function syncHistory(plan) {
+  if (!importing && Date.now()-importStart>=300000) {
+    importStart=Date.now();
+    importing=execFile(process.execPath,[path.join(root,'src','quota-import.js'),path.join(dataDir,'usage.sqlite')],
+      {windowsHide:true,env:{...process.env,...(process.versions.electron?{ELECTRON_RUN_AS_NODE:'1'}:{})}},
+      (error,stdout)=>{
+        importing=null;
+        importedAt=Date.now();
+        try { importErrors=error ? 1 : JSON.parse(stdout).errors; } catch {importErrors=1;}
+        if (db.isOpen && lastSample?.status==='connected') {
+          try { projection=forecastLimits(db,lastSample); }
+          catch { importErrors++; }
+        }
+      });
+  }
+  if (plan && !remote && (remotePlan!==plan || Date.now()-remoteAt>=3600000)) {
+    remotePlan=plan;
+    periods=[];
+    remote=planPeriods(plan).then(rows=>{periods=rows;}).catch(()=>{})
+      .finally(()=>{remote=null;remoteAt=Date.now();});
+  }
+}
 async function quotaSnapshot(force) {
   const sample = await (pendingLimits ??= collectCodexLimits(force ? {cacheMs:0} : {})
     .finally(() => { pendingLimits = null; }));
   if (sample !== lastSample) {
+    if (sample.status==='connected') syncHistory(sample.plan);
     projection = forecastLimits(db, sample);
     recordLimitsHistory(db, projection);
     lastSample = sample;
@@ -513,14 +538,23 @@ const server = http.createServer(async (req, res) => {
       const plan = lastSample?.plan ?? db.prepare('SELECT plan FROM limits_history ORDER BY taken_at DESC LIMIT 1').get()?.plan ?? null;
       // Sur les longues périodes, renvoyer le dernier relevé réel de chaque tranche de six heures.
       const group = days>30 ? "GROUP BY CAST(unixepoch(taken_at)/21600 AS INTEGER)" : '';
-      const points = db.prepare(`SELECT ${days>30?'MAX(taken_at)':'taken_at'} t, primary_remaining p, secondary_remaining s
-        FROM limits_history WHERE taken_at>=? AND plan IS ? ${group} ORDER BY t`).all(start,plan);
+      const points = db.prepare(`SELECT ${days>30?'MAX(taken_at)':'taken_at'} t, primary_remaining p, secondary_remaining s,
+        primary_reset pr, secondary_reset sr
+        FROM quota_samples WHERE taken_at>=? AND plan IS ? ${group} ORDER BY t`).all(start,plan);
       // SQLite associe les colonnes libres à la ligne du seul MAX, ici unique par horodatage.
       const cycles = db.prepare(`SELECT secondary_reset AS end, MAX(taken_at) AS last, secondary_remaining remaining
-        FROM limits_history WHERE taken_at>=? AND plan IS ? AND secondary_reset<=? AND taken_at<secondary_reset
+        FROM quota_samples WHERE taken_at>=? AND plan IS ? AND secondary_reset<=? AND taken_at<secondary_reset
         AND secondary_remaining IS NOT NULL GROUP BY secondary_reset ORDER BY secondary_reset DESC`)
         .all(year,plan,new Date(now).toISOString());
-      return sendJson(res, { points, cycles });
+      // L'échéance transmise dans les journaux peut dériver de quelques secondes.
+      const distinct=[];
+      for (const cycle of cycles) {
+        const previous=distinct.at(-1);
+        if (!previous || Date.parse(previous.end)-Date.parse(cycle.end)>120000) distinct.push(cycle);
+        else if (cycle.last>previous.last) Object.assign(previous,cycle);
+      }
+      return sendJson(res, { points, cycles:distinct, periods:remotePlan===plan?periods:[],
+        syncing:Boolean(importing||remote),importErrors,importedAt });
     }
     if (url.pathname === '/api/version') return sendJson(res, { stamp: Math.max(...['index.html', 'app.js', 'dashboard.js', 'style.css'].map((f) => fs.statSync(path.join(publicDir, f)).mtimeMs)), commit: localCommit, activityVersion: ACTIVITY_VERSION });
     if (req.method === 'POST' && url.pathname === '/api/update') {
@@ -580,6 +614,7 @@ export function stopServer() {
 
 const isDirectRun = process.argv[1] && path.resolve(process.argv[1]) === path.resolve(fileURLToPath(import.meta.url));
 if (isDirectRun && process.env.AI_USAGE_WIN32 === '1') {
+  process.once('exit',()=>importing?.kill());
   const { desktopMonitor } = await import('./desktop-monitor.js');
   const { createInterface } = await import('node:readline');
   monitor = desktopMonitor(quotaSnapshot, frame => console.log('Quota: '+JSON.stringify(frame)));

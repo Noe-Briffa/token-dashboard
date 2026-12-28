@@ -52,7 +52,15 @@ Dans Réglages, tu peux choisir le thème, la couleur (bleu, orange ou violet), 
 
 Depuis la 0.4.3, le bandeau Windows utilise Win32. Le mode bandeau seul démarre sans WebView2. Ouvrir le volet, le mini-widget ou l’analyse charge WebView2 à la demande. Dix secondes après le masquage de la fenêtre, l’application la libère si aucun tarif modifié ne reste à enregistrer et si la collecte et les mises à jour sont terminées.
 
-Le serveur local reste en mémoire. La collecte périodique des journaux est suspendue hors des onglets d’analyse de l’activité. Quand le bandeau ou le suivi est actif, le serveur partage les relevés de quota entre les écrans. Utilise Quitter pour arrêter l’application et le serveur.
+Le serveur local reste en mémoire. La collecte des statistiques de tokens est suspendue hors des onglets d’analyse de l’activité. Quand le bandeau ou le suivi est actif, le serveur partage les relevés de quota entre les écrans. Utilise Quitter pour arrêter l’application et le serveur.
+
+### Historique du solde en 0.5.2
+
+Au premier relevé connecté, un processus temporaire parcourt les journaux Codex locaux et leurs archives Zstandard, des plus récents aux plus anciens. Cette première lecture peut prendre plusieurs minutes. Les synchronisations suivantes ignorent les fichiers inchangés et reprennent les journaux en cours au dernier saut de ligne traité. Elles se déclenchent lors des nouveaux relevés connectés, au plus une fois toutes les cinq minutes.
+
+Le graphique utilise le dernier solde observé par intervalle pour le forfait sélectionné. Les journaux fournissent un relevé par tranche de cinq minutes et par type de forfait, conservé pendant un an. Les relevés directs et les prévisions enregistrées restent dans leur table d’origine. Un point au-dessus d’une barre signale une hausse du solde accompagnée d’une nouvelle échéance. Les hachures indiquent une absence de données. Deux comptes de même type utilisant le même dossier Codex ne sont pas distinguables dans ces journaux.
+
+Lorsque Codex fournit des bilans de consommation sur sept jours, ils figurent séparément dans **Cycles précédents**. Cette source expérimentale est interrogée au plus une fois par heure pour un même forfait. Elle peut être absente, approximative ou incomplète. Les bilans ne créent aucun relevé dans le graphique.
 
 Pour générer l'installateur :
 

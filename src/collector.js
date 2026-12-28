@@ -75,6 +75,25 @@ export function openDatabase(file) {
   for (const column of ['predicted_24h','raw_spend_24h']) {
     if (!historyCols.has(column)) db.exec(`ALTER TABLE limits_history ADD COLUMN ${column} REAL`);
   }
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS quota_files(file TEXT PRIMARY KEY, size INTEGER, modified REAL, offset INTEGER, created REAL);
+    CREATE TABLE IF NOT EXISTS quota_logs(
+      plan TEXT NOT NULL, bucket INTEGER NOT NULL, taken_at TEXT NOT NULL,
+      primary_remaining REAL, secondary_remaining REAL, primary_reset TEXT, secondary_reset TEXT,
+      PRIMARY KEY(plan,bucket));
+    CREATE INDEX IF NOT EXISTS quota_logs_time ON quota_logs(plan,taken_at);
+    CREATE TEMP VIEW IF NOT EXISTS quota_samples AS
+      SELECT taken_at, plan, primary_remaining, secondary_remaining, primary_reset, secondary_reset,
+        predicted_24h, raw_spend_24h FROM limits_history
+      UNION ALL
+      SELECT taken_at, plan, primary_remaining, secondary_remaining, primary_reset, secondary_reset,
+        NULL, NULL FROM quota_logs l WHERE NOT EXISTS
+        (SELECT 1 FROM limits_history h WHERE h.plan=l.plan
+          AND h.taken_at BETWEEN strftime('%Y-%m-%dT%H:%M:%fZ',l.taken_at,'-90 seconds')
+          AND strftime('%Y-%m-%dT%H:%M:%fZ',l.taken_at,'+90 seconds')
+          AND (l.secondary_remaining IS NULL OR h.secondary_reset=l.secondary_reset)
+          AND (l.primary_remaining IS NULL OR h.primary_reset=l.primary_reset));
+  `);
   const pricingCols = new Set(db.prepare('PRAGMA table_info(model_pricing)').all().map((c) => c.name));
   if (!pricingCols.has('cache_writes_usd_per_million')) db.exec('ALTER TABLE model_pricing ADD COLUMN cache_writes_usd_per_million REAL');
   if (!pricingCols.has('provider')) db.exec('ALTER TABLE model_pricing ADD COLUMN provider TEXT');
@@ -91,7 +110,7 @@ export function openDatabase(file) {
   return db;
 }
 
-function filesUnder(root) {
+export function filesUnder(root) {
   const found = [];
   const visit = (directory) => {
     for (const entry of fs.readdirSync(directory, { withFileTypes: true })) {
@@ -684,6 +703,24 @@ export function normalizeLimits(payload) {
   return { status: 'connected', plan: payload?.plan_type || null, primary, secondary };
 }
 
+export async function planPeriods(plan, authFile=defaultCodexAuth(), fetchImpl=fetch) {
+  const auth=JSON.parse(fs.readFileSync(authFile,'utf8'));
+  const {access_token:token,account_id:id}=auth.tokens??{};
+  if (!token || auth.auth_mode!=='chatgpt') return [];
+  const res=await fetchImpl('https://chatgpt.com/backend-api/wham/usage/plan_limit_history?days=7',{
+    headers:{Authorization:`Bearer ${token}`,...(id?{'ChatGPT-Account-ID':id}:{})},
+    redirect:'error',signal:AbortSignal.timeout(10000)
+  });
+  if (!res.ok) return [];
+  const data=await res.json();
+  return (data.periods??[]).filter(p=>p?.plan_type===plan && p.window_minutes===10080 &&
+      Number.isFinite(p.used_basis_points) && p.used_basis_points>=0 &&
+      Date.parse(p.starts_at)<Date.parse(p.ends_at))
+    .map(p=>({start:new Date(p.starts_at).toISOString(),end:new Date(p.ends_at).toISOString(),
+      used:p.used_basis_points/100,partial:!p.accounting_complete || !data.coverage_complete,
+      approximate:data.approximate!==false}));
+}
+
 let limitsCache = null; // ponytail: mémoire seule, un fetch / 5 min max, pas de table
 let lastGoodLimits = null; // dernier succès, réaffiché en grisé en cas d'échec
 export async function collectCodexLimits({ authFile = defaultCodexAuth(), cacheMs = 300000, fetchImpl = fetch, now = Date.now() } = {}) {
@@ -760,7 +797,7 @@ export function forecastLimits(db, limits) {
     const weekly = key === 'secondary', hour = 3600000;
     const lookback = (weekly ? 24 : 1) * hour;
     const minSample = (weekly ? 6 : 0.5) * hour;
-    const history = db.prepare(`SELECT taken_at, ${key}_remaining AS remaining FROM limits_history
+    const history = db.prepare(`SELECT taken_at, ${key}_remaining AS remaining FROM quota_samples
       WHERE plan IS ? AND ${key}_reset = ? AND ${key}_remaining IS NOT NULL
       AND taken_at >= ? AND taken_at < ? ORDER BY taken_at DESC`)
       .all(limits.plan ?? null, window.resetsAt, new Date(Math.max(start, now - lookback)).toISOString(), limits.fetchedAt);
@@ -811,7 +848,7 @@ export function forecastLimits(db, limits) {
   if (week?.pace && week.seconds <= 8 * 86400) {
     const rows = db.prepare(`SELECT taken_at t, secondary_reset AS reset, secondary_remaining remaining,
       predicted_24h predicted, raw_spend_24h raw
-      FROM limits_history WHERE plan IS ? AND taken_at >= ? AND taken_at < ? AND secondary_reset IS NOT NULL
+      FROM quota_samples WHERE plan IS ? AND taken_at >= ? AND taken_at < ? AND secondary_reset IS NOT NULL
       AND secondary_remaining IS NOT NULL ORDER BY taken_at`).all(limits.plan ?? null,
         new Date(now-42*86400000).toISOString(), limits.fetchedAt);
     const { forecast, ...plan } = quotaPlan(rows, week, now, profile);
