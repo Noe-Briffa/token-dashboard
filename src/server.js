@@ -480,8 +480,12 @@ function syncHistory(plan) {
       (error,stdout)=>{
         importing=null;
         importedAt=Date.now();
-        try { importErrors=error ? 1 : JSON.parse(stdout).errors; } catch {importErrors=1;}
-        if (db.isOpen && lastSample?.status==='connected') {
+        let changed;
+        try {
+          if (error) { importErrors=1; return; }
+          ({errors:importErrors,changed}=JSON.parse(stdout));
+        } catch {importErrors=1; return;}
+        if (changed>0 && db.isOpen && lastSample?.status==='connected') {
           try { projection=forecastLimits(db,lastSample); }
           catch { importErrors++; }
         }

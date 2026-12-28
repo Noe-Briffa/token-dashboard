@@ -600,6 +600,19 @@ body[data-view="analysis"] #compact { display:none; }
 .cycle meter::-webkit-meter-optimum-value { background:var(--bar); border-radius:6px; }
 .cycle meter::-moz-meter-bar { background:var(--bar); border-radius:6px; }
 .cycles details { margin-top:10px; }
+.q-unused {
+  display:grid;
+  grid-template-columns:auto 1fr;
+  align-items:center;
+  gap:8px 14px;
+  margin:12px 0 16px;
+  padding:12px 14px;
+  border-radius:12px;
+  background:color-mix(in srgb,var(--bar) 9%,transparent);
+}
+.q-unused strong { font-size:24px; color:var(--accent); white-space:nowrap; }
+.q-unused small { display:block; color:var(--ink-muted); line-height:1.45; }
+.q-unused > small { grid-column:1/-1; }
 @media(max-width:770px) {
   .q-summary { grid-template-columns:1.1fr 1fr; padding:16px; }
   .q-outlook { grid-template-columns:1fr; gap:6px; }

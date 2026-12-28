@@ -833,6 +833,7 @@ fn start_server(app: &AppHandle) -> Result<(), String> {
         .env("AI_USAGE_WIN32", "1");
     let mut child = command
         .arg("--optimize-for-size")
+        .arg("--max-semi-space-size=1")
         .arg(script)
         .env("AI_USAGE_TRAY", "1")
         .current_dir(&root)

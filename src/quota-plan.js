@@ -6,10 +6,18 @@ const clock = new Intl.DateTimeFormat('sv-SE', {
   timeZone: 'Europe/Paris', year: 'numeric', month: '2-digit', day: '2-digit',
   hour: '2-digit', hourCycle: 'h23',
 });
+// Les changements d'heure à Paris tombent sur une heure UTC entière.
+const slots = new Map();
 function slot(time) {
+  const index = Math.floor(time/hour);
+  const cached = slots.get(index);
+  if (cached) return cached;
   const [day, h] = clock.format(time).split(' ');
   const weekend = [0,6].includes(new Date(day).getUTCDay());
-  return { day, key: (weekend ? 24 : 0) + Number(h) };
+  const result = { day, key: (weekend ? 24 : 0) + Number(h) };
+  if (slots.size >= 1200) slots.clear();
+  slots.set(index,result);
+  return result;
 }
 
 // Une heure active compte une fois, quel que soit le nombre de sessions,
@@ -17,7 +25,7 @@ function slot(time) {
 export function activityProfile(db, now) {
   const rows = db.prepare(`SELECT DISTINCT strftime('%Y-%m-%dT%H:00:00Z',started_at) AS instant
     FROM sessions WHERE started_at >= ? AND started_at < ? AND platform='codex'
-    AND (model_calls>0 OR total_tokens>0)`).all(new Date(now-42*86400000).toISOString(), new Date(now).toISOString());
+    AND (model_calls>0 OR total_tokens>0)`).iterate(new Date(now-42*86400000).toISOString(), new Date(now).toISOString());
   const today = slot(now).day;
   const dates = new Map(), hits = Array(48).fill(0), counts = [0,0];
   let latest = 0, total = 0;
@@ -108,7 +116,8 @@ export function shortForecast(current, now, profile) {
 export function quotaPlan(rows, current, now, profile=null) {
   const reset = Date.parse(current.resetsAt);
   const today = slot(now).day;
-  const points = rows.map(row=>({...row, t:new Date(row.t).getTime()}));
+  const points = Array.from(rows, ({t,reset,remaining,predicted,raw}) =>
+    ({t:typeof t==='number'?t:Date.parse(t), reset,remaining,predicted,raw}));
   const quality = evaluateForecasts(points);
   points.push({t:now,reset:current.resetsAt,remaining:current.remaining});
   const signal = consumptionSignal(points);

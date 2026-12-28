@@ -1,4 +1,5 @@
 import test from 'node:test';
+import { unusedQuota } from '../public/dashboard.js';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -6,6 +7,16 @@ import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { openDatabase, importSessions, forecastLimits, recordLimitsHistory } from '../src/collector.js';
 import { availableQuota, forecastLabel, todayCard, quotaBuckets, quotaWarnings, tokenParts, paceLabel, barAnnotation, quotaTrack } from '../public/dashboard.js';
+
+test('unused quota includes zero and ignores stale, missing and post-reset observations', ()=>{
+  const end='2026-03-29T04:00:00Z';
+  const cycle=(last,remaining)=>({end,last,remaining});
+  const excluded=[cycle('2026-03-28T21:59:59Z',90),cycle(end,50),cycle('invalid',50),
+    cycle('2026-03-29T03:00:00Z',null),cycle('2026-03-29T04:01:00Z',100)];
+  assert.deepEqual(unusedQuota(excluded),{count:0,average:null});
+  assert.deepEqual(unusedQuota([...excluded,cycle('2026-03-28T22:00:00Z',0),
+    cycle('2026-03-29T03:59:00Z',25)]),{count:2,average:12.5});
+});
 
 test('quota overview keeps forecasts and recharge visible without expanding confidence', ()=>{
   const item={remaining:54,seconds:604800,resetsAt:'2026-12-31T12:00:00Z',

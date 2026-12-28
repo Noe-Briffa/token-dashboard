@@ -218,8 +218,24 @@ function projectionReview(plan) {
   </section>`;
 }
 
+function nearReset({end,last,remaining}) {
+  const gap=Date.parse(end)-Date.parse(last);
+  return gap>0 && gap<=6*3600000 && Number.isFinite(remaining) && remaining>=0 && remaining<=100;
+}
+
+export function unusedQuota(cycles) {
+  let total=0, count=0;
+  for (const cycle of cycles) {
+    if (!nearReset(cycle)) continue;
+    total+=cycle.remaining;
+    count++;
+  }
+  return {count, average:count ? total/count : null};
+}
+
 function cycleHistory(cycles, expanded, reports=[]) {
   if (!cycles) return '';
+  const {count,average}=unusedQuota(cycles);
   const stamp=t=>new Date(t).toLocaleString('fr-FR',{day:'numeric',month:'short',year:'numeric',hour:'2-digit',minute:'2-digit'});
   const reading=c=>new Date(c.end).toDateString()===new Date(c.last).toDateString()
     ? 'Relevé à '+clock(c.last) : 'Relevé le '+stamp(c.last);
@@ -227,9 +243,16 @@ function cycleHistory(cycles, expanded, reports=[]) {
     <span>${stamp(c.end)}</span>
     <meter min="0" max="100" value="${c.remaining}" aria-label="Solde observé"></meter>
     <b>${pct(c.remaining)}</b>
-    <small>${reading(c)}</small>
+    <small>${reading(c)}${nearReset(c)?' · Inclus dans le calcul':''}</small>
   </div>`;
   return `<section class="cycles"><h2>${glyphSvg('cycle')}Cycles précédents</h2>
+    ${count ? `<div class="q-unused">
+      <strong>${pct(average)}</strong>
+      <div><b>Quota inutilisé estimé</b>
+        <small>${count===1?'1 cycle retenu':'Moyenne de '+count+' cycles'} sur ${cycles.length} · 12 derniers mois</small>
+      </div>
+      <small>Dernier solde dans les 6 h avant recharge. L’usage entre ce relevé et la recharge peut réduire ce chiffre.</small>
+    </div>` : cycles.length ? '<p>Estimation en attente d’un relevé dans les 6 h avant recharge.</p>' : ''}
     ${cycles.length?'<p>Dernier solde relevé avant chaque recharge</p>':''}
     ${cycles.slice(0,4).map(row).join('') || '<p>Le premier cycle apparaîtra après la recharge.</p>'}
     ${cycles.length>4?`<details ${expanded?'open':''}><summary>Cycles plus anciens (${cycles.length-4})</summary>${cycles.slice(4).map(row).join('')}</details>`:''}

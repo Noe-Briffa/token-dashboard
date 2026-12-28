@@ -849,7 +849,7 @@ export function forecastLimits(db, limits) {
     const rows = db.prepare(`SELECT taken_at t, secondary_reset AS reset, secondary_remaining remaining,
       predicted_24h predicted, raw_spend_24h raw
       FROM quota_samples WHERE plan IS ? AND taken_at >= ? AND taken_at < ? AND secondary_reset IS NOT NULL
-      AND secondary_remaining IS NOT NULL ORDER BY taken_at`).all(limits.plan ?? null,
+      AND secondary_remaining IS NOT NULL ORDER BY taken_at`).iterate(limits.plan ?? null,
         new Date(now-42*86400000).toISOString(), limits.fetchedAt);
     const { forecast, ...plan } = quotaPlan(rows, week, now, profile);
     week.plan = plan;
